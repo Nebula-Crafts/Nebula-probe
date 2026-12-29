@@ -3,10 +3,12 @@ import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, Radar, RefreshCw } from "lucide-react";
 import type { PortExposure, TelemetryFrame } from "@shared/contracts";
 import { formatBytes, formatMs, formatRate, formatUptime } from "@shared/format";
+import { resolveHostCountryCode } from "@shared/geo";
 import { apiFetch } from "@/lib/api";
 import { useApp } from "@/providers/appContext";
 import { Badge, Button, Card, Input } from "@/components/ui";
 import { SparklineChart } from "@/components/Charts";
+import { CountryFlag } from "@/components/CountryFlag";
 
 interface AgentPortRow {
   port: number;
@@ -32,6 +34,7 @@ interface AgentDetailResponse {
     version: string;
     uptime: number;
     ipAddresses: string[];
+    geo?: { country?: string; region?: string; city?: string } | null;
   };
   live: TelemetryFrame[];
   ports: AgentPortRow[];
@@ -40,7 +43,7 @@ interface AgentDetailResponse {
 export default function AgentDetail() {
   const { id } = useParams();
   const agentId = Number(id);
-  const { t, toast, liveFrames, liveRevision } = useApp();
+  const { t, lang, toast, liveFrames, liveRevision } = useApp();
   const [detail, setDetail] = useState<AgentDetailResponse | null>(null);
   const [probing, setProbing] = useState(false);
   const [extraPortsText, setExtraPortsText] = useState("");
@@ -101,11 +104,22 @@ export default function AgentDetail() {
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-2xl font-bold">{detail.agent.name}</h1>
-              <Badge tone={detail.agent.status === "active" ? "emerald" : "rose"}>{detail.agent.status}</Badge>
+              <Badge tone={detail.agent.status === "active" ? "emerald" : "rose"}>
+                {detail.agent.status === "active" ? t("status.active") : t("status.inactive")}
+              </Badge>
             </div>
-            <p className="text-xs text-slate-500">
-              {detail.agent.hostname} · {detail.agent.publicIp || detail.agent.ipAddresses[0] || "-"} · {detail.agent.version || detail.agent.os} · Uptime {formatUptime(latest?.uptime ?? detail.agent.uptime)}
-            </p>
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-500">
+              <span>{detail.agent.hostname}</span>
+              <span>·</span>
+              <span className="inline-flex items-center gap-1.5 font-mono text-slate-600 dark:text-slate-300">
+                <CountryFlag code={resolveHostCountryCode(detail.agent.geo, detail.agent.name)} lang={lang} />
+                <span>{detail.agent.publicIp || detail.agent.ipAddresses[0] || "-"}</span>
+              </span>
+              <span>·</span>
+              <span>{detail.agent.version || detail.agent.os}</span>
+              <span>·</span>
+              <span>{t("agent.uptime")} {formatUptime(latest?.uptime ?? detail.agent.uptime)}</span>
+            </div>
           </div>
         </div>
         <Button variant="secondary" size="sm" onClick={load}>
@@ -116,34 +130,34 @@ export default function AgentDetail() {
       <div className="grid gap-4 md:grid-cols-3">
         <Card>
           <div className="mb-2 flex items-center justify-between text-xs">
-            <span className="font-medium text-slate-500">CPU (1s Live · {latest?.cpuCores ?? "-"} cores)</span>
-            <span className="font-mono font-semibold text-sky-500">{latest ? `${latest.cpuUsage.toFixed(1)}%` : "-"}</span>
+            <span className="font-medium text-slate-500">{t("agent.cpuLive")} · {latest?.cpuCores ?? "-"} {t("agent.cores")}</span>
+            <span className="tabular-nums font-mono font-semibold text-sky-500">{latest ? `${latest.cpuUsage.toFixed(1)}%` : "-"}</span>
           </div>
           <div className="h-24">
             <SparklineChart values={frames.slice(-90).map((f) => f.cpuUsage)} color="#38bdf8" height={90} />
           </div>
-          <div className="mt-2 text-xs text-slate-500">
-            Load: {latest ? `${latest.load1.toFixed(2)} / ${latest.load5.toFixed(2)} / ${latest.load15.toFixed(2)}` : "-"}
+          <div className="tabular-nums mt-2 text-xs text-slate-500">
+            {t("agent.load")}：{latest ? `${latest.load1.toFixed(2)} / ${latest.load5.toFixed(2)} / ${latest.load15.toFixed(2)}` : "-"}
           </div>
         </Card>
 
         <Card>
           <div className="mb-2 flex items-center justify-between text-xs">
-            <span className="font-medium text-slate-500">Memory (1s Live)</span>
-            <span className="font-mono font-semibold text-violet-500">{latest ? `${latest.memUsageRate.toFixed(1)}%` : "-"}</span>
+            <span className="font-medium text-slate-500">{t("agent.memLive")}</span>
+            <span className="tabular-nums font-mono font-semibold text-violet-500">{latest ? `${latest.memUsageRate.toFixed(1)}%` : "-"}</span>
           </div>
           <div className="h-24">
             <SparklineChart values={frames.slice(-90).map((f) => f.memUsageRate)} color="#8b5cf6" height={90} />
           </div>
-          <div className="mt-2 text-xs text-slate-500">
+          <div className="tabular-nums mt-2 text-xs text-slate-500">
             {latest ? `${formatBytes(latest.memUsed)} / ${formatBytes(latest.memTotal)}` : "-"}
           </div>
         </Card>
 
         <Card>
           <div className="mb-2 flex items-center justify-between text-xs">
-            <span className="font-medium text-slate-500">Network Throughput (1s Live)</span>
-            <span className="font-mono font-semibold text-emerald-500">
+            <span className="font-medium text-slate-500">{t("agent.netLive")}</span>
+            <span className="tabular-nums font-mono font-semibold text-emerald-500">
               {latest ? formatRate(latest.rxRate + latest.txRate) : "-"}
             </span>
           </div>
@@ -156,8 +170,8 @@ export default function AgentDetail() {
               unit=" KB/s"
             />
           </div>
-          <div className="mt-2 text-xs text-slate-500">
-            RX {latest ? formatRate(latest.rxRate) : "-"} · TX {latest ? formatRate(latest.txRate) : "-"}
+          <div className="tabular-nums mt-2 text-xs text-slate-500">
+            {t("agent.rx")} {latest ? formatRate(latest.rxRate) : "-"} · {t("agent.tx")} {latest ? formatRate(latest.txRate) : "-"}
           </div>
         </Card>
       </div>
@@ -168,13 +182,13 @@ export default function AgentDetail() {
             <h2 className="flex items-center gap-2 font-semibold">
               <Radar className="h-4 w-4 text-amber-500" /> {t("agent.ports")}
             </h2>
-            <p className="text-xs text-slate-500">Agent local socket inspection + Server external TCP reachability probe</p>
+            <p className="text-xs text-slate-500">{t("agent.portsSub")}</p>
           </div>
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
             <Input
               value={extraPortsText}
               onChange={(e) => setExtraPortsText(e.target.value)}
-              placeholder="Extra ports e.g. 22, 80, 443"
+              placeholder={t("agent.extraPortsPlaceholder")}
               className="min-w-0 flex-1 text-xs sm:w-48 sm:flex-none"
             />
             <Button size="sm" disabled={probing} onClick={runPortAudit}>
@@ -190,29 +204,29 @@ export default function AgentDetail() {
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200 text-slate-500 dark:border-slate-800">
                 <tr>
-                  <th className="py-2 pr-4">Port</th>
-                  <th className="py-2 pr-4">Bind Address</th>
-                  <th className="py-2 pr-4">Process / Service</th>
-                  <th className="py-2 pr-4">Exposure</th>
-                  <th className="py-2 pr-4">Risk</th>
-                  <th className="py-2">External RTT</th>
+                  <th className="py-2 pr-4">{t("agent.colPort")}</th>
+                  <th className="py-2 pr-4">{t("agent.colBind")}</th>
+                  <th className="py-2 pr-4">{t("agent.colProcess")}</th>
+                  <th className="py-2 pr-4">{t("agent.colExposure")}</th>
+                  <th className="py-2 pr-4">{t("agent.colRisk")}</th>
+                  <th className="py-2">{t("agent.colRtt")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/60 dark:divide-slate-800/60">
                 {detail.ports.map((p) => (
                   <tr key={`${p.port}/${p.protocol}`}>
-                    <td className="py-2.5 pr-4 font-mono font-semibold">{p.port}/{p.protocol}</td>
-                    <td className="py-2.5 pr-4 font-mono text-slate-500">{p.bindAddress}</td>
+                    <td className="tabular-nums py-2.5 pr-4 font-mono font-semibold">{p.port}/{p.protocol}</td>
+                    <td className="tabular-nums py-2.5 pr-4 font-mono text-slate-500">{p.bindAddress}</td>
                     <td className="py-2.5 pr-4">
                       {p.processName || "-"} {p.serviceName ? <Badge tone="sky">{p.serviceName}</Badge> : null}
                     </td>
                     <td className="py-2.5 pr-4">{exposureBadge(p.exposure)}</td>
                     <td className="py-2.5 pr-4">
                       <Badge tone={p.risk === "critical" || p.risk === "high" ? "rose" : p.risk === "medium" ? "amber" : "slate"}>
-                        {p.risk}
+                        {t(`sev.${p.risk}`)}
                       </Badge>
                     </td>
-                    <td className="py-2.5 font-mono text-slate-500">{formatMs(p.externalLatencyMs)}</td>
+                    <td className="tabular-nums py-2.5 font-mono text-slate-500">{formatMs(p.externalLatencyMs)}</td>
                   </tr>
                 ))}
               </tbody>

@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import {
+  agentGeoSchema,
   agentIngestPacketSchema,
   type AgentIngestPacket,
   type PortExposure,
@@ -23,6 +24,7 @@ const registerSchema = z.object({
   version: z.string().max(255).default(""),
   ipAddresses: z.array(z.string()).max(32).default([]),
   publicIp: z.string().max(64).optional(),
+  geo: agentGeoSchema.optional(),
   intervalSec: z.number().int().min(1).max(3600).default(1),
 });
 
@@ -197,17 +199,23 @@ agentIngestRoutes.post("/register", async (c) => {
   const existing = db.get<{ id: number; name: string }>("SELECT id, name FROM agents WHERE token = ?", parsed.data.token);
   const now = new Date().toISOString();
   const forwardedIp = c.req.header("X-Forwarded-For")?.split(",")[0]?.trim() || parsed.data.publicIp || "";
+  const headerCountry = (c.req.header("CF-IPCountry") || c.req.header("X-Country-Code") || "").trim().toUpperCase();
+  const resolvedGeo =
+    parsed.data.geo ??
+    (headerCountry && /^[A-Z]{2}$/.test(headerCountry) ? { country: headerCountry, region: "", city: "" } : null);
+  const geoJson = resolvedGeo ? JSON.stringify(resolvedGeo) : null;
 
   if (existing) {
     db.run(
       `UPDATE agents SET status = 'active', hostname = ?, os = ?, version = ?, ip_addresses_json = ?,
-       public_ip = COALESCE(NULLIF(?, ''), public_ip), interval_sec = ?, last_seen = ?, updated_at = ?
+       public_ip = COALESCE(NULLIF(?, ''), public_ip), geo_json = COALESCE(?, geo_json), interval_sec = ?, last_seen = ?, updated_at = ?
        WHERE id = ?`,
       parsed.data.hostname,
       parsed.data.os,
       parsed.data.version,
       JSON.stringify(parsed.data.ipAddresses),
       forwardedIp,
+      geoJson,
       parsed.data.intervalSec,
       now,
       now,
@@ -223,8 +231,8 @@ agentIngestRoutes.post("/register", async (c) => {
   const ownerId = admin?.id ?? 1;
   const res = db.run(
     `INSERT INTO agents
-     (name, token, created_by, status, status_changed_at, hostname, ip_addresses_json, public_ip, os, version, interval_sec, last_seen, created_at, updated_at)
-     VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     (name, token, created_by, status, status_changed_at, hostname, ip_addresses_json, public_ip, geo_json, os, version, interval_sec, last_seen, created_at, updated_at)
+     VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     parsed.data.name,
     parsed.data.token,
     ownerId,
@@ -232,6 +240,7 @@ agentIngestRoutes.post("/register", async (c) => {
     parsed.data.hostname,
     JSON.stringify(parsed.data.ipAddresses),
     forwardedIp,
+    geoJson,
     parsed.data.os,
     parsed.data.version,
     parsed.data.intervalSec,

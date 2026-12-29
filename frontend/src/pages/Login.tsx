@@ -34,12 +34,12 @@ export default function Login() {
           method: "POST",
           body: JSON.stringify({ username, password, email }),
         });
-        toast("Registration successful, signing in...");
+        toast(t("auth.registerOk"));
       }
       await login(username, password);
       navigate("/", { replace: true });
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Authentication failed", "error");
+      toast(err instanceof Error ? err.message : t("auth.failed"), "error");
     } finally {
       setLoading(false);
     }
@@ -77,7 +77,7 @@ export default function Login() {
           </div>
           {mode === "register" && (
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-300">Email</label>
+              <label className="mb-1 block text-xs font-medium text-slate-300">{t("auth.email")}</label>
               <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="ops@example.com" />
             </div>
           )}

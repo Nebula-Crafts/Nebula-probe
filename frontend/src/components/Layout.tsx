@@ -28,8 +28,8 @@ export default function Layout() {
   ];
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/80 backdrop-blur dark:border-slate-800/80 dark:bg-slate-950/80">
+    <div className="min-h-screen bg-[radial-gradient(ellipse_at_top,_rgba(56,189,248,0.08),_transparent_55%)] bg-slate-50 text-slate-900 dark:bg-[#050814] dark:text-slate-100">
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/80 backdrop-blur-xl dark:border-white/[0.08] dark:bg-[#050814]/80">
         <div className="mx-auto flex h-15 max-w-[1400px] items-center justify-between gap-4 px-4">
           <div className="flex items-center gap-6">
             <Link to="/" className="flex items-center gap-2.5 font-bold tracking-tight">

@@ -96,10 +96,10 @@ export default function Monitors() {
     try {
       if (editingId) {
         await apiFetch(`/api/monitors/${editingId}`, { method: "PUT", body: JSON.stringify(form) });
-        toast("Monitor updated");
+        toast(t("mon.updated"));
       } else {
         const res = await apiFetch<{ monitor: MonitorItem }>("/api/monitors", { method: "POST", body: JSON.stringify(form) });
-        toast("Monitor created");
+        toast(t("mon.created"));
         if (res.monitor?.id) {
           await apiFetch(`/api/monitors/${res.monitor.id}/check`, { method: "POST" }).catch(() => {});
           loadDetail(res.monitor.id);
@@ -129,7 +129,7 @@ export default function Monitors() {
   async function removeMonitor(id: number) {
     try {
       await apiFetch(`/api/monitors/${id}`, { method: "DELETE" });
-      toast("Monitor deleted");
+      toast(t("mon.deleted"));
       if (selected?.monitor.id === id) setSelected(null);
       loadList();
     } catch (err) {
@@ -142,7 +142,7 @@ export default function Monitors() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">{t("mon.title")}</h1>
-          <p className="text-xs text-slate-500">Min 1s interval · 50 concurrent probes · sub-millisecond timing</p>
+          <p className="text-xs text-slate-500">{t("mon.subtitle")}</p>
         </div>
         <Button onClick={openCreate}>
           <Plus className="h-4 w-4" /> {t("mon.add")}
@@ -163,7 +163,9 @@ export default function Monitors() {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="font-semibold">{m.name}</span>
-                      <Badge tone={m.status === "up" ? "emerald" : m.status === "down" ? "rose" : "amber"}>{m.status}</Badge>
+                      <Badge tone={m.status === "up" ? "emerald" : m.status === "down" ? "rose" : "amber"}>
+                        {m.status === "up" ? t("status.up") : m.status === "down" ? t("status.down") : t("status.pending")}
+                      </Badge>
                       <Badge tone="slate">{m.method}</Badge>
                       <span className="text-xs text-slate-500">{m.intervalSec}s</span>
                     </div>
@@ -191,7 +193,7 @@ export default function Monitors() {
         <Card>
           <h2 className="mb-3 font-semibold">{selected ? selected.monitor.name : t("mon.history")}</h2>
           {!selected ? (
-            <div className="py-12 text-center text-xs text-slate-400">Select a monitor to inspect sub-ms latency history</div>
+            <div className="py-12 text-center text-xs text-slate-400">{t("mon.selectHint")}</div>
           ) : (
             <div className="space-y-4">
               <div className="h-24">
@@ -226,37 +228,40 @@ export default function Monitors() {
         </Card>
       </div>
 
-      <Modal open={modalOpen} title={editingId ? t("common.edit") : t("mon.add")} onClose={() => setModalOpen(false)}>
+      <Modal open={modalOpen} title={editingId ? t("mon.editTitle") : t("mon.add")} subtitle={t("mon.modalSub")} onClose={() => setModalOpen(false)}>
         <form onSubmit={saveMonitor} className="space-y-3">
           <div>
-            <label className="mb-1 block text-xs font-medium">Name</label>
-            <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required placeholder="API Gateway" />
+            <label className="mb-1 block text-xs font-medium text-slate-500 dark:text-slate-400">{t("mon.name")}</label>
+            <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required placeholder={t("mon.namePlaceholder")} />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-medium">URL</label>
+            <label className="mb-1 block text-xs font-medium text-slate-500 dark:text-slate-400">{t("mon.url")}</label>
             <Input value={form.url} onChange={(e) => setForm({ ...form, url: e.target.value })} required placeholder="https://example.com/health" />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="mb-1 block text-xs font-medium">Method</label>
-              <Select className="w-full" value={form.method} onChange={(e) => setForm({ ...form, method: e.target.value as HttpMethod })}>
-                {HTTP_METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
-              </Select>
+              <label className="mb-1 block text-xs font-medium text-slate-500 dark:text-slate-400">{t("mon.method")}</label>
+              <Select
+                className="w-full"
+                value={form.method}
+                onChange={(val) => setForm({ ...form, method: val as HttpMethod })}
+                options={HTTP_METHODS.map((m) => ({ value: m, label: m }))}
+              />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium">{t("mon.expected")}</label>
+              <label className="mb-1 block text-xs font-medium text-slate-500 dark:text-slate-400">{t("mon.expected")}</label>
               <Input type="number" value={form.expectedStatus} onChange={(e) => setForm({ ...form, expectedStatus: Number(e.target.value) })} />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium">{t("mon.interval")}</label>
+              <label className="mb-1 block text-xs font-medium text-slate-500 dark:text-slate-400">{t("mon.interval")}</label>
               <Input type="number" min={1} max={86400} value={form.intervalSec} onChange={(e) => setForm({ ...form, intervalSec: Number(e.target.value) })} />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium">{t("mon.timeout")}</label>
+              <label className="mb-1 block text-xs font-medium text-slate-500 dark:text-slate-400">{t("mon.timeout")}</label>
               <Input type="number" min={1} max={120} value={form.timeoutSec} onChange={(e) => setForm({ ...form, timeoutSec: Number(e.target.value) })} />
             </div>
           </div>
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex justify-end gap-2 border-t border-slate-200/80 pt-3 dark:border-white/[0.08]">
             <Button type="button" variant="secondary" onClick={() => setModalOpen(false)}>{t("common.cancel")}</Button>
             <Button type="submit">{t("common.save")}</Button>
           </div>

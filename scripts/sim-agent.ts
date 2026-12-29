@@ -5,6 +5,30 @@ const SERVER = (process.env.NEBULA_SERVER || "http://127.0.0.1:3000").replace(/\
 const TOKEN = process.env.NEBULA_TOKEN || "";
 const NODE_NAME = process.env.NEBULA_NODE_NAME || `${os.hostname()}-edge`;
 
+function inferSimGeo(name: string) {
+  const lower = name.toLowerCase();
+  if (lower.includes("tokyo") || lower.includes("jp")) {
+    return { publicIp: "203.0.113.10", geo: { country: "JP", region: "Tokyo", city: "Tokyo", lat: 35.6762, lon: 139.6503 } };
+  }
+  if (lower.includes("shanghai") || lower.includes("cn")) {
+    return { publicIp: "198.51.100.28", geo: { country: "CN", region: "Shanghai", city: "Shanghai", lat: 31.2304, lon: 121.4737 } };
+  }
+  if (lower.includes("singapore") || lower.includes("sg")) {
+    return { publicIp: "198.51.100.65", geo: { country: "SG", region: "Singapore", city: "Singapore", lat: 1.3521, lon: 103.8198 } };
+  }
+  return { publicIp: "192.0.2.42", geo: { country: "US", region: "California", city: "San Jose", lat: 37.3382, lon: -121.8863 } };
+}
+
+const simLocation = inferSimGeo(NODE_NAME);
+const PUBLIC_IP = process.env.NEBULA_PUBLIC_IP || simLocation.publicIp;
+const GEO = process.env.NEBULA_GEO_COUNTRY
+  ? {
+      country: process.env.NEBULA_GEO_COUNTRY.toUpperCase(),
+      region: process.env.NEBULA_GEO_CITY || "",
+      city: process.env.NEBULA_GEO_CITY || "",
+    }
+  : simLocation.geo;
+
 if (!TOKEN) {
   console.error("NEBULA_TOKEN is required");
   process.exit(1);
@@ -29,8 +53,9 @@ async function main() {
       hostname: os.hostname(),
       os: os.platform(),
       version: `${os.type()} ${os.release()}`,
-      ipAddresses: ["127.0.0.1"],
-      publicIp: "127.0.0.1",
+      ipAddresses: [PUBLIC_IP, "127.0.0.1"],
+      publicIp: PUBLIC_IP,
+      geo: GEO,
       intervalSec: 1,
     }),
   });

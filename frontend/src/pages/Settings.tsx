@@ -4,6 +4,7 @@ import { CHANNEL_TYPES, type ChannelType } from "@shared/contracts";
 import { apiFetch, decryptBackupFile, encryptBackupBlob } from "@/lib/api";
 import { useApp } from "@/providers/appContext";
 import { Badge, Button, Card, Input, Select } from "@/components/ui";
+import type { I18nKey } from "@/lib/i18n";
 
 type Tab = "notifications" | "status" | "backup" | "users";
 
@@ -11,25 +12,21 @@ export default function Settings() {
   const { user, t, toast, logout } = useApp();
   const [tab, setTab] = useState<Tab>("notifications");
 
-  // Notifications state
   const [channels, setChannels] = useState<Array<{ id: number; name: string; type: ChannelType; enabled: boolean }>>([]);
   const [chName, setChName] = useState("");
   const [chType, setChType] = useState<ChannelType>("telegram");
   const [chTarget, setChTarget] = useState("");
   const [chSecret, setChSecret] = useState("");
 
-  // Status page state
   const [statusCfg, setStatusCfg] = useState({ title: "Nebula-probe Status", description: "", monitorIds: [] as number[], agentIds: [] as number[] });
   const [allMonitors, setAllMonitors] = useState<Array<{ id: number; name: string }>>([]);
   const [allAgents, setAllAgents] = useState<Array<{ id: number; name: string }>>([]);
 
-  // Backup state
   const [backupPwd, setBackupPwd] = useState("");
   const [backupMode, setBackupMode] = useState<"full" | "compact">("full");
   const [restoreFile, setRestoreFile] = useState<File | null>(null);
 
-  // Users state
-  const [users, setUsers] = useState<Array<{ id: number; username: string; email: string | null; role: string }>>([]);
+  const [users, setUsers] = useState<Array<{ id: number; username: string; email: string | null; role: "admin" | "user" }>>([]);
   const [allowReg, setAllowReg] = useState(false);
   const [newUser, setNewUser] = useState({ username: "", password: "", role: "user" });
   const [pwdForm, setPwdForm] = useState({ currentPassword: "", newPassword: "" });
@@ -51,6 +48,8 @@ export default function Settings() {
     loadAll();
   }, [loadAll]);
 
+  const channelLabel = (type: ChannelType) => t(`ch.${type}` as I18nKey);
+
   async function addChannel(e: React.FormEvent) {
     e.preventDefault();
     const config =
@@ -63,13 +62,13 @@ export default function Settings() {
             : { type: "wecom", webhookUrl: chTarget };
     try {
       await apiFetch("/api/notifications/channels", { method: "POST", body: JSON.stringify({ name: chName, enabled: true, config }) });
-      toast("Channel added");
+      toast(t("set.channelAdded"));
       setChName("");
       setChTarget("");
       setChSecret("");
       loadAll();
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to add channel", "error");
+      toast(err instanceof Error ? err.message : "Failed", "error");
     }
   }
 
@@ -77,14 +76,14 @@ export default function Settings() {
     e.preventDefault();
     try {
       await apiFetch("/api/status/config", { method: "PUT", body: JSON.stringify(statusCfg) });
-      toast("Status page updated");
+      toast(t("set.statusSaved"));
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Save failed", "error");
+      toast(err instanceof Error ? err.message : "Failed", "error");
     }
   }
 
   async function exportBackup() {
-    if (!backupPwd) return toast("Enter admin password", "error");
+    if (!backupPwd) return toast(t("set.backupPwdPlaceholder"), "error");
     try {
       const res = await apiFetch<{ snapshot: unknown }>("/api/backups/export", {
         method: "POST",
@@ -97,24 +96,24 @@ export default function Settings() {
       a.download = `nebula-probe-${backupMode}-${new Date().toISOString().slice(0, 10)}.nbak`;
       a.click();
       URL.revokeObjectURL(url);
-      toast("Encrypted backup downloaded");
+      toast(t("set.backupDownloaded"));
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Export failed", "error");
+      toast(err instanceof Error ? err.message : "Failed", "error");
     }
   }
 
   async function restoreBackup() {
-    if (!restoreFile || !backupPwd) return toast("Select backup file and enter password", "error");
+    if (!restoreFile || !backupPwd) return toast(t("set.backupPwdPlaceholder"), "error");
     try {
       const snapshot = await decryptBackupFile(restoreFile, backupPwd);
       await apiFetch("/api/backups/restore", {
         method: "POST",
         body: JSON.stringify({ password: backupPwd, confirm: "REPLACE", snapshot }),
       });
-      toast("Backup restored, signing out...");
+      toast(t("set.backupRestored"));
       setTimeout(logout, 1000);
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Restore failed", "error");
+      toast(err instanceof Error ? err.message : "Failed", "error");
     }
   }
 
@@ -142,40 +141,44 @@ export default function Settings() {
       {tab === "notifications" && (
         <div className="grid gap-6 lg:grid-cols-2">
           <Card>
-            <h2 className="mb-3 font-semibold">Add Notification Channel</h2>
+            <h2 className="mb-3 font-semibold">{t("set.addChannel")}</h2>
             <form onSubmit={addChannel} className="space-y-3">
-              <Input value={chName} onChange={(e) => setChName(e.target.value)} placeholder="Channel Name (e.g. Ops Telegram)" required />
-              <Select className="w-full" value={chType} onChange={(e) => setChType(e.target.value as ChannelType)}>
-                {CHANNEL_TYPES.map((type) => <option key={type} value={type}>{type}</option>)}
-              </Select>
+              <Input value={chName} onChange={(e) => setChName(e.target.value)} placeholder={t("set.channelName")} required />
+              <Select
+                className="w-full"
+                value={chType}
+                onChange={(val) => setChType(val as ChannelType)}
+                options={CHANNEL_TYPES.map((type) => ({ value: type, label: channelLabel(type) }))}
+              />
               <Input
                 value={chTarget}
                 onChange={(e) => setChTarget(e.target.value)}
-                placeholder={chType === "telegram" ? "Chat ID" : chType === "resend" ? "From/To Email" : "Webhook URL"}
+                placeholder={chType === "telegram" ? t("set.chatId") : chType === "resend" ? t("set.emailAddr") : t("set.webhookUrl")}
                 required
               />
               {chType !== "wecom" && (
                 <Input
                   value={chSecret}
                   onChange={(e) => setChSecret(e.target.value)}
-                  placeholder={chType === "telegram" ? "Bot Token" : chType === "resend" ? "Resend API Key" : "Signing Secret (optional)"}
+                  placeholder={chType === "telegram" ? t("set.botToken") : chType === "resend" ? t("set.resendKey") : t("set.signSecret")}
                   required={chType !== "feishu"}
                 />
               )}
-              <Button type="submit" size="sm"><Plus className="h-4 w-4" /> Add Channel</Button>
+              <Button type="submit" size="sm"><Plus className="h-4 w-4" /> {t("set.addChannel")}</Button>
             </form>
           </Card>
 
           <Card>
-            <h2 className="mb-3 font-semibold">Configured Channels ({channels.length})</h2>
+            <h2 className="mb-3 font-semibold">{t("set.configuredChannels")} ({channels.length})</h2>
             <div className="space-y-2">
               {!channels.length ? (
                 <div className="py-8 text-center text-xs text-slate-400">{t("common.empty")}</div>
               ) : (
                 channels.map((ch) => (
-                  <div key={ch.id} className="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2 text-sm dark:border-slate-800">
-                    <div>
-                      <span className="font-medium">{ch.name}</span> <Badge tone="sky">{ch.type}</Badge>
+                  <div key={ch.id} className="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2 text-sm dark:border-white/[0.08]">
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium">{ch.name}</span>
+                      <Badge tone="sky">{channelLabel(ch.type)}</Badge>
                     </div>
                     <button
                       onClick={() => apiFetch(`/api/notifications/channels/${ch.id}`, { method: "DELETE" }).then(loadAll)}
@@ -195,20 +198,20 @@ export default function Settings() {
         <Card>
           <form onSubmit={saveStatus} className="space-y-4">
             <div className="flex items-center justify-between">
-              <h2 className="font-semibold">Public Status Page</h2>
+              <h2 className="font-semibold">{t("set.publicPageTitle")}</h2>
               {user && (
                 <a href={`/status/public/${user.id}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-sky-500 hover:underline">
-                  Open Public Page <ExternalLink className="h-3.5 w-3.5" />
+                  {t("set.openPublicPage")} <ExternalLink className="h-3.5 w-3.5" />
                 </a>
               )}
             </div>
             <div className="grid gap-3 md:grid-cols-2">
-              <Input value={statusCfg.title} onChange={(e) => setStatusCfg({ ...statusCfg, title: e.target.value })} placeholder="Title" />
-              <Input value={statusCfg.description} onChange={(e) => setStatusCfg({ ...statusCfg, description: e.target.value })} placeholder="Description" />
+              <Input value={statusCfg.title} onChange={(e) => setStatusCfg({ ...statusCfg, title: e.target.value })} placeholder={t("set.pageTitlePlaceholder")} />
+              <Input value={statusCfg.description} onChange={(e) => setStatusCfg({ ...statusCfg, description: e.target.value })} placeholder={t("set.pageDescPlaceholder")} />
             </div>
             <div className="grid gap-4 md:grid-cols-2">
               <div>
-                <div className="mb-2 text-xs font-medium text-slate-500">Published Monitors</div>
+                <div className="mb-2 text-xs font-medium text-slate-500">{t("set.publishedMonitors")}</div>
                 <div className="space-y-1.5">
                   {allMonitors.map((m) => (
                     <label key={m.id} className="flex items-center gap-2 text-sm">
@@ -223,7 +226,7 @@ export default function Settings() {
                 </div>
               </div>
               <div>
-                <div className="mb-2 text-xs font-medium text-slate-500">Published Hosts</div>
+                <div className="mb-2 text-xs font-medium text-slate-500">{t("set.publishedAgents")}</div>
                 <div className="space-y-1.5">
                   {allAgents.map((a) => (
                     <label key={a.id} className="flex items-center gap-2 text-sm">
@@ -245,19 +248,24 @@ export default function Settings() {
 
       {tab === "backup" && (
         <Card className="max-w-xl space-y-4">
-          <h2 className="font-semibold">AES-GCM-256 Client-Side Encrypted Backup</h2>
-          <p className="text-xs text-slate-500">Encrypted in your browser with PBKDF2-SHA256 (600,000 iterations) + NebulaProbe:1 AAD.</p>
+          <h2 className="font-semibold">{t("set.backupTitle")}</h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">{t("set.backupDesc")}</p>
           <div className="grid gap-3 sm:grid-cols-2">
-            <Input type="password" value={backupPwd} onChange={(e) => setBackupPwd(e.target.value)} placeholder="Admin / Backup Password" />
-            <Select value={backupMode} onChange={(e) => setBackupMode(e.target.value as "full" | "compact")}>
-              <option value="full">Full (with history)</option>
-              <option value="compact">Compact (config only)</option>
-            </Select>
+            <Input type="password" value={backupPwd} onChange={(e) => setBackupPwd(e.target.value)} placeholder={t("set.backupPwdPlaceholder")} />
+            <Select
+              className="w-full"
+              value={backupMode}
+              onChange={(val) => setBackupMode(val as "full" | "compact")}
+              options={[
+                { value: "full", label: t("set.backupFull") },
+                { value: "compact", label: t("set.backupCompact") },
+              ]}
+            />
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <Button onClick={exportBackup}>Export Encrypted Backup</Button>
+            <Button onClick={exportBackup}>{t("set.exportBackup")}</Button>
             <input type="file" accept=".nbak" onChange={(e) => setRestoreFile(e.target.files?.[0] ?? null)} className="text-xs" />
-            <Button variant="danger" onClick={restoreBackup}>Restore Backup</Button>
+            <Button variant="danger" onClick={restoreBackup}>{t("set.restoreBackup")}</Button>
           </div>
         </Card>
       )}
@@ -265,29 +273,29 @@ export default function Settings() {
       {tab === "users" && (
         <div className="grid gap-6 lg:grid-cols-2">
           <Card className="space-y-3">
-            <h2 className="font-semibold">Change Password</h2>
-            <Input type="password" value={pwdForm.currentPassword} onChange={(e) => setPwdForm({ ...pwdForm, currentPassword: e.target.value })} placeholder="Current Password" />
-            <Input type="password" value={pwdForm.newPassword} onChange={(e) => setPwdForm({ ...pwdForm, newPassword: e.target.value })} placeholder="New Password (min 6 chars)" />
+            <h2 className="font-semibold">{t("set.changePwd")}</h2>
+            <Input type="password" value={pwdForm.currentPassword} onChange={(e) => setPwdForm({ ...pwdForm, currentPassword: e.target.value })} placeholder={t("set.currentPwd")} />
+            <Input type="password" value={pwdForm.newPassword} onChange={(e) => setPwdForm({ ...pwdForm, newPassword: e.target.value })} placeholder={t("set.newPwd")} />
             <Button
               size="sm"
               onClick={async () => {
                 try {
                   await apiFetch("/api/users/me/password", { method: "POST", body: JSON.stringify(pwdForm) });
-                  toast("Password updated");
+                  toast(t("set.pwdUpdated"));
                   setPwdForm({ currentPassword: "", newPassword: "" });
                 } catch (err) {
                   toast(err instanceof Error ? err.message : "Failed", "error");
                 }
               }}
             >
-              Update Password
+              {t("set.updatePwd")}
             </Button>
           </Card>
 
           {user?.role === "admin" && (
             <Card className="space-y-4">
               <div className="flex items-center justify-between">
-                <h2 className="font-semibold">Users & Registration</h2>
+                <h2 className="font-semibold">{t("set.usersAndReg")}</h2>
                 <label className="flex items-center gap-2 text-xs">
                   <input
                     type="checkbox"
@@ -296,35 +304,40 @@ export default function Settings() {
                       const next = e.target.checked;
                       await apiFetch("/api/settings", { method: "PUT", body: JSON.stringify({ allowNewUserRegistration: next }) });
                       setAllowReg(next);
-                      toast("Registration setting updated");
+                      toast(t("set.regUpdated"));
                     }}
                   />
-                  Allow public signup
+                  {t("set.allowSignup")}
                 </label>
               </div>
               <div className="grid grid-cols-3 gap-2">
-                <Input value={newUser.username} onChange={(e) => setNewUser({ ...newUser, username: e.target.value })} placeholder="Username" />
-                <Input type="password" value={newUser.password} onChange={(e) => setNewUser({ ...newUser, password: e.target.value })} placeholder="Password" />
+                <Input value={newUser.username} onChange={(e) => setNewUser({ ...newUser, username: e.target.value })} placeholder={t("auth.username")} />
+                <Input type="password" value={newUser.password} onChange={(e) => setNewUser({ ...newUser, password: e.target.value })} placeholder={t("auth.password")} />
                 <Button
                   size="sm"
                   onClick={async () => {
                     try {
                       await apiFetch("/api/users", { method: "POST", body: JSON.stringify(newUser) });
                       setNewUser({ username: "", password: "", role: "user" });
-                      toast("User created");
+                      toast(t("set.userCreated"));
                       loadAll();
                     } catch (err) {
                       toast(err instanceof Error ? err.message : "Failed", "error");
                     }
                   }}
                 >
-                  Create
+                  {t("set.createUser")}
                 </Button>
               </div>
               <div className="space-y-1.5 text-sm">
                 {users.map((u) => (
-                  <div key={u.id} className="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2 dark:border-slate-800">
-                    <span>{u.username} <Badge tone={u.role === "admin" ? "sky" : "slate"}>{u.role}</Badge></span>
+                  <div key={u.id} className="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2 dark:border-white/[0.08]">
+                    <span className="flex items-center gap-2">
+                      {u.username}
+                      <Badge tone={u.role === "admin" ? "sky" : "slate"}>
+                        {u.role === "admin" ? t("role.admin") : t("role.user")}
+                      </Badge>
+                    </span>
                     {u.id !== user.id && (
                       <button onClick={() => apiFetch(`/api/users/${u.id}`, { method: "DELETE" }).then(loadAll)} className="text-rose-500">
                         <Trash2 className="h-4 w-4" />

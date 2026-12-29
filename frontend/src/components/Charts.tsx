@@ -1,5 +1,10 @@
-import { useEffect, useRef } from "react";
-import { landBands } from "@shared/earth";
+import React, { useEffect, useId, useRef } from "react";
+import { useApp } from "@/providers/appContext";
+import {
+  centerCameraOnPins,
+  createGlobeProjector,
+  drawShadedGlobe,
+} from "@/lib/globeRenderer";
 
 export function SparklineChart({
   values,
@@ -7,39 +12,45 @@ export function SparklineChart({
   max = 100,
   height = 80,
   unit = "%",
+  showValue = true,
 }: {
   values: number[];
   color?: string;
   max?: number;
   height?: number;
   unit?: string;
+  showValue?: boolean;
 }) {
+  const gradId = useId().replace(/:/g, "");
   const width = 320;
   const safeMax = Math.max(max, ...values, 1);
   const points = values.length > 1 ? values : [0, values[0] ?? 0];
   const coords = points.map((v, i) => {
     const x = (i / (points.length - 1)) * width;
-    const y = height - Math.max(2, Math.min(height - 2, (v / safeMax) * (height - 8) + 4));
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
+    const y = height - Math.max(4, Math.min(height - 4, (v / safeMax) * (height - 10) + 5));
+    return { x, y };
   });
-  const linePath = `M ${coords.join(" L ")}`;
+  const linePath = `M ${coords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" L ")}`;
   const areaPath = `${linePath} L ${width},${height} L 0,${height} Z`;
   const latest = values[values.length - 1];
+  const lastPt = coords[coords.length - 1];
 
   return (
-    <div className="relative w-full">
-      <svg viewBox={`0 0 ${width} ${height}`} className="h-full w-full overflow-visible" preserveAspectRatio="none">
+    <div className="relative h-full w-full overflow-hidden">
+      <svg viewBox={`0 0 ${width} ${height}`} className="block h-full w-full" preserveAspectRatio="none">
         <defs>
-          <linearGradient id={`g-${color.replace("#", "")}`} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={color} stopOpacity="0.35" />
+          <linearGradient id={`spark-${gradId}`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={color} stopOpacity="0.32" />
             <stop offset="100%" stopColor={color} stopOpacity="0.02" />
           </linearGradient>
         </defs>
-        <path d={areaPath} fill={`url(#g-${color.replace("#", "")})`} />
-        <path d={linePath} fill="none" stroke={color} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+        <line x1="0" y1={height * 0.5} x2={width} y2={height * 0.5} stroke="currentColor" strokeOpacity="0.08" strokeDasharray="4 4" />
+        <path d={areaPath} fill={`url(#spark-${gradId})`} />
+        <path d={linePath} fill="none" stroke={color} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+        {lastPt && <circle cx={lastPt.x} cy={lastPt.y} r="3" fill={color} />}
       </svg>
-      {latest !== undefined && (
-        <span className="absolute top-1 right-1 rounded bg-slate-900/75 px-1.5 py-0.5 text-[11px] font-mono text-white">
+      {showValue && latest !== undefined && (
+        <span className="tabular-nums pointer-events-none absolute top-1 right-1 rounded-md bg-slate-900/80 px-1.5 py-0.5 font-mono text-[11px] text-white backdrop-blur-xs">
           {Number.isFinite(latest) ? `${latest.toFixed(1)}${unit}` : "-"}
         </span>
       )}
@@ -56,7 +67,17 @@ export interface GlobePin {
 }
 
 export function EarthGlobe({ pins }: { pins: GlobePin[] }) {
+  const { dark } = useApp();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const camRef = useRef({ yawDeg: -108, pitchDeg: 28, dragging: false, lastX: 0, lastY: 0, userMoved: false });
+
+  useEffect(() => {
+    if (pins.length > 0 && !camRef.current.userMoved) {
+      const target = centerCameraOnPins(pins);
+      camRef.current.yawDeg = target.yawDeg;
+      camRef.current.pitchDeg = target.pitchDeg;
+    }
+  }, [pins]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -64,82 +85,145 @@ export function EarthGlobe({ pins }: { pins: GlobePin[] }) {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const landPts: Array<[number, number, number]> = [];
-    for (const band of landBands) {
-      const lat = (band[0] * Math.PI) / 180;
-      const samples = band[1];
-      const cosLat = Math.cos(lat);
-      const sinLat = Math.sin(lat);
-      for (let i = 2; i < band.length; i += 2) {
-        const start = band[i];
-        const end = band[i + 1];
-        for (let s = start; s < end; s += 2) {
-          const lon = ((s / samples) * 360 - 180) * (Math.PI / 180);
-          landPts.push([cosLat * Math.sin(lon), sinLat, cosLat * Math.cos(lon)]);
-        }
-      }
-    }
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cssW = 320;
+    const cssH = 260;
+    canvas.width = Math.floor(cssW * dpr);
+    canvas.height = Math.floor(cssH * dpr);
 
     let raf = 0;
-    let angle = 0.6;
-    const render = () => {
-      const w = canvas.width;
-      const h = canvas.height;
-      const cx = w / 2;
-      const cy = h / 2;
-      const r = Math.min(w, h) * 0.43;
+    let lastTime = performance.now();
+    let clock = 0;
 
-      ctx.clearRect(0, 0, w, h);
-      const grad = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.3, r * 0.1, cx, cy, r);
-      grad.addColorStop(0, "rgba(56, 189, 248, 0.18)");
-      grad.addColorStop(1, "rgba(15, 23, 42, 0.55)");
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fillStyle = grad;
-      ctx.fill();
-      ctx.strokeStyle = "rgba(56, 189, 248, 0.25)";
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
+    const render = (now: number) => {
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+      clock += dt;
 
-      const cosA = Math.cos(angle);
-      const sinA = Math.sin(angle);
-      ctx.fillStyle = "rgba(148, 163, 184, 0.55)";
-      for (const [x, y, z] of landPts) {
-        const rx = x * cosA + z * sinA;
-        const rz = -x * sinA + z * cosA;
-        if (rz > 0) {
-          ctx.fillRect(cx + rx * r, cy - y * r, 1.8, 1.8);
+      if (!camRef.current.dragging) {
+        camRef.current.yawDeg += dt * 4.5;
+      }
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cssW, cssH);
+
+      const cx = cssW / 2;
+      const cy = cssH / 2;
+      const r = Math.min(cssW, cssH) * 0.41;
+      const { yawDeg, pitchDeg } = camRef.current;
+
+      drawShadedGlobe(ctx, {
+        cx,
+        cy,
+        radius: r,
+        yawDeg,
+        pitchDeg,
+        theme: dark ? "cyber" : "light",
+        showRegionLabels: false,
+      });
+
+      const projector = createGlobeProjector(cx, cy, r, yawDeg, pitchDeg);
+      const placed: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+
+      for (let idx = 0; idx < pins.length; idx++) {
+        const pin = pins[idx];
+        const pt = projector.project(pin.lon, pin.lat, 1.018);
+        if (!pt.visible) continue;
+        const color = pin.online ? "#10b981" : "#f43f5e";
+
+        const pulse = (clock * 1.4 + idx * 0.35) % 1;
+        ctx.strokeStyle = pin.online
+          ? `rgba(16, 185, 129, ${(1 - pulse) * 0.85})`
+          : `rgba(244, 63, 94, ${(1 - pulse) * 0.85})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 4 + pulse * 14, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = color;
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 10;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 4.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 1.7, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (pt.z > 0.12) {
+          ctx.font = "600 10px ui-monospace, SFMono-Regular, monospace";
+          const tw = ctx.measureText(pin.name).width;
+          const bw = tw + 10;
+          const bh = 17;
+          const candidates = [
+            { bx: pt.x + 8, by: pt.y - 9 },
+            { bx: pt.x - 8 - bw, by: pt.y - 9 },
+            { bx: pt.x + 8, by: pt.y + 10 },
+            { bx: pt.x - 8 - bw, by: pt.y + 10 },
+          ];
+          const chosen = candidates.find(
+            ({ bx, by }) =>
+              bx >= 4 &&
+              bx + bw <= cssW - 4 &&
+              by >= 4 &&
+              by + bh <= cssH - 4 &&
+              !placed.some((b) => !(bx + bw < b.x1 || bx > b.x2 || by + bh < b.y1 || by > b.y2))
+          );
+          if (chosen) {
+            placed.push({ x1: chosen.bx - 2, y1: chosen.by - 2, x2: chosen.bx + bw + 2, y2: chosen.by + bh + 2 });
+            ctx.fillStyle = dark ? "rgba(3, 7, 18, 0.86)" : "rgba(15, 23, 42, 0.86)";
+            ctx.strokeStyle = pin.online ? "rgba(16, 185, 129, 0.65)" : "rgba(244, 63, 94, 0.65)";
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.roundRect(chosen.bx, chosen.by, bw, bh, 5);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = "#f8fafc";
+            ctx.fillText(pin.name, chosen.bx + 5, chosen.by + 11.5);
+          }
         }
       }
 
-      for (const pin of pins) {
-        const lat = (pin.lat * Math.PI) / 180;
-        const lon = (pin.lon * Math.PI) / 180;
-        const x = Math.cos(lat) * Math.sin(lon);
-        const y = Math.sin(lat);
-        const z = Math.cos(lat) * Math.cos(lon);
-        const rx = x * cosA + z * sinA;
-        const rz = -x * sinA + z * cosA;
-        if (rz > -0.1) {
-          const px = cx + rx * r;
-          const py = cy - y * r;
-          ctx.beginPath();
-          ctx.arc(px, py, 5, 0, Math.PI * 2);
-          ctx.fillStyle = pin.online ? "rgba(16, 185, 129, 0.3)" : "rgba(244, 63, 94, 0.3)";
-          ctx.fill();
-          ctx.beginPath();
-          ctx.arc(px, py, 2.8, 0, Math.PI * 2);
-          ctx.fillStyle = pin.online ? "#10b981" : "#f43f5e";
-          ctx.fill();
-        }
-      }
-
-      angle += 0.004;
       raf = requestAnimationFrame(render);
     };
     raf = requestAnimationFrame(render);
     return () => cancelAnimationFrame(raf);
-  }, [pins]);
+  }, [pins, dark]);
 
-  return <canvas ref={canvasRef} width={300} height={260} className="mx-auto block max-w-full" />;
+  const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    camRef.current.dragging = true;
+    camRef.current.userMoved = true;
+    camRef.current.lastX = e.clientX;
+    camRef.current.lastY = e.clientY;
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!camRef.current.dragging) return;
+    const dx = e.clientX - camRef.current.lastX;
+    const dy = e.clientY - camRef.current.lastY;
+    camRef.current.lastX = e.clientX;
+    camRef.current.lastY = e.clientY;
+    camRef.current.yawDeg += dx * 0.45;
+    camRef.current.pitchDeg = Math.max(-65, Math.min(65, camRef.current.pitchDeg + dy * 0.45));
+  };
+
+  const onPointerUp = () => {
+    camRef.current.dragging = false;
+  };
+
+  return (
+    <canvas
+      ref={canvasRef}
+      style={{ width: 320, height: 260 }}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      className="mx-auto block max-w-full cursor-grab active:cursor-grabbing"
+    />
+  );
 }

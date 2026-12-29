@@ -1,5 +1,14 @@
 import type { AttackSeverity, AttackType, PortExposure, SecurityEventInput } from "./contracts";
 
+export const ATTACK_COLORS: Readonly<Record<AttackType, string>> = Object.freeze({
+  sqli: "#f43f5e",
+  cc_flood: "#fb923c",
+  xss: "#c084fc",
+  path_traversal: "#ec4899",
+  sensitive_scan: "#f59e0b",
+  malicious_bot: "#38bdf8",
+});
+
 export interface WebAttackRule {
   readonly id: string;
   readonly attackType: Exclude<AttackType, "cc_flood">;

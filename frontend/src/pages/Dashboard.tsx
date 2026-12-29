@@ -2,11 +2,14 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight, Globe, Radar, Server, ShieldAlert } from "lucide-react";
 import type { TelemetryFrame } from "@shared/contracts";
-import { formatMs, formatRate, formatUptime } from "@shared/format";
+import { formatMs } from "@shared/format";
+import { resolveHostCountryCode } from "@shared/geo";
 import { apiFetch } from "@/lib/api";
 import { useApp } from "@/providers/appContext";
 import { Badge, Card, StatCard } from "@/components/ui";
-import { EarthGlobe, SparklineChart } from "@/components/Charts";
+import { EarthGlobe } from "@/components/Charts";
+import { HostProbeCard } from "@/components/HostProbeCard";
+import { CountryFlag } from "@/components/CountryFlag";
 
 interface DashboardData {
   monitors: Array<{ id: number; name: string; url: string; status: string; responseMs: number; intervalSec: number }>;
@@ -26,7 +29,7 @@ interface DashboardData {
 }
 
 export default function Dashboard() {
-  const { t, liveFrames, liveRevision } = useApp();
+  const { t, lang, liveFrames, liveRevision } = useApp();
   const [data, setData] = useState<DashboardData | null>(null);
 
   const load = useCallback(() => {
@@ -59,28 +62,28 @@ export default function Dashboard() {
         <StatCard
           label={t("dash.monitorsUp")}
           value={`${monitorsUp} / ${data?.monitors.length ?? 0}`}
-          sub="Sub-ms high-concurrency probe"
+          sub={t("dash.monitorsSub")}
           icon={<Globe className="h-5 w-5" />}
           tone="emerald"
         />
         <StatCard
           label={t("dash.agentsOnline")}
           value={`${agentsOnline} / ${data?.agents.length ?? 0}`}
-          sub="1s WebSocket telemetry"
+          sub={t("dash.agentsSub")}
           icon={<Server className="h-5 w-5" />}
           tone="sky"
         />
         <StatCard
           label={t("dash.attacks24h")}
           value={data?.security.totalHits ?? 0}
-          sub={`${data?.security.uniqueIps ?? 0} source IPs · ${data?.security.criticalHigh ?? 0} high/crit`}
+          sub={`${data?.security.uniqueIps ?? 0} ${t("dash.sourceIps")} · ${data?.security.criticalHigh ?? 0} ${t("dash.highCrit")}`}
           icon={<ShieldAlert className="h-5 w-5" />}
           tone="rose"
         />
         <StatCard
           label={t("dash.publicPorts")}
           value={data?.ports.publicOpen ?? 0}
-          sub={`${data?.ports.highRisk ?? 0} high-risk / ${data?.ports.total ?? 0} total`}
+          sub={`${data?.ports.highRisk ?? 0} ${t("dash.highRisk")} / ${data?.ports.total ?? 0} ${t("dash.total")}`}
           icon={<Radar className="h-5 w-5" />}
           tone="amber"
         />
@@ -89,14 +92,19 @@ export default function Dashboard() {
       <div className="grid gap-6 lg:grid-cols-3">
         <Card className="flex flex-col justify-between">
           <div className="mb-2 flex items-center justify-between">
-            <h2 className="font-semibold">{t("dash.globeTitle")}</h2>
-            <Badge tone="sky">{data?.agents.length ?? 0} Nodes</Badge>
+            <h2 className="font-semibold tracking-tight">{t("dash.globeTitle")}</h2>
+            <Badge tone="sky">
+              {data?.agents.length ?? 0} {t("dash.nodesUnit")}
+            </Badge>
           </div>
-          <EarthGlobe pins={pins} />
+          <div className="my-1 rounded-xl border border-slate-200/60 bg-slate-950/[0.03] py-2 dark:border-white/[0.06] dark:bg-slate-950/60">
+            <EarthGlobe pins={pins} />
+          </div>
           <div className="mt-3 flex flex-wrap gap-2">
             {(data?.agents ?? []).slice(0, 6).map((a) => (
               <Link key={a.id} to={`/agents/${a.id}`}>
                 <Badge tone={a.status === "active" ? "emerald" : "rose"}>
+                  <CountryFlag code={resolveHostCountryCode(a.geo, a.name)} lang={lang} className="h-3 w-[18px]" />
                   {a.name} {a.geo?.city ? `· ${a.geo.city}` : ""}
                 </Badge>
               </Link>
@@ -106,7 +114,7 @@ export default function Dashboard() {
 
         <Card className="lg:col-span-2">
           <div className="mb-4 flex items-center justify-between">
-            <h2 className="font-semibold">{t("dash.liveHosts")}</h2>
+            <h2 className="font-semibold tracking-tight">{t("dash.liveHosts")}</h2>
             <Link to="/agents" className="inline-flex items-center gap-1 text-xs font-medium text-sky-500 hover:underline">
               {t("nav.agents")} <ArrowRight className="h-3.5 w-3.5" />
             </Link>
@@ -115,35 +123,14 @@ export default function Dashboard() {
             <div className="py-10 text-center text-sm text-slate-400">{t("common.empty")}</div>
           ) : (
             <div className="grid gap-4 sm:grid-cols-2">
-              {data.agents.map((agent) => {
-                const frames = liveFrames[agent.id] ?? (agent.latest ? [agent.latest] : []);
-                const latest = frames[frames.length - 1];
-                return (
-                  <Link
-                    key={agent.id}
-                    to={`/agents/${agent.id}`}
-                    className="rounded-xl border border-slate-200/80 p-4 transition hover:border-sky-500/50 dark:border-slate-800"
-                  >
-                    <div className="mb-2 flex items-center justify-between">
-                      <div>
-                        <div className="font-semibold">{agent.name}</div>
-                        <div className="text-xs text-slate-500">
-                          {agent.publicIp || agent.hostname} · {formatUptime(latest?.uptime ?? agent.uptime)}
-                        </div>
-                      </div>
-                      <Badge tone={agent.status === "active" ? "emerald" : "rose"}>{agent.status}</Badge>
-                    </div>
-                    <div className="h-16">
-                      <SparklineChart values={frames.slice(-45).map((f) => f.cpuUsage)} color="#38bdf8" height={64} />
-                    </div>
-                    <div className="mt-2 grid grid-cols-3 gap-2 text-xs text-slate-500">
-                      <div>CPU: <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">{latest ? `${latest.cpuUsage.toFixed(1)}%` : "-"}</span></div>
-                      <div>MEM: <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">{latest ? `${latest.memUsageRate.toFixed(1)}%` : "-"}</span></div>
-                      <div>NET: <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">{latest ? formatRate(latest.rxRate + latest.txRate) : "-"}</span></div>
-                    </div>
-                  </Link>
-                );
-              })}
+              {data.agents.map((agent) => (
+                <HostProbeCard
+                  key={agent.id}
+                  host={agent}
+                  frames={liveFrames[agent.id] ?? (agent.latest ? [agent.latest] : [])}
+                  compact
+                />
+              ))}
             </div>
           )}
         </Card>
@@ -151,7 +138,7 @@ export default function Dashboard() {
 
       <Card>
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="font-semibold">{t("dash.siteStatus")}</h2>
+          <h2 className="font-semibold tracking-tight">{t("dash.siteStatus")}</h2>
           <Link to="/monitors" className="inline-flex items-center gap-1 text-xs font-medium text-sky-500 hover:underline">
             {t("nav.monitors")} <ArrowRight className="h-3.5 w-3.5" />
           </Link>
@@ -161,14 +148,19 @@ export default function Dashboard() {
         ) : (
           <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3">
             {data.monitors.map((m) => (
-              <div key={m.id} className="flex items-center justify-between rounded-xl border border-slate-200/80 px-4 py-3 dark:border-slate-800">
+              <div
+                key={m.id}
+                className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/70 px-4 py-3 transition hover:border-sky-500/40 dark:border-white/[0.08] dark:bg-slate-950/50"
+              >
                 <div className="min-w-0">
                   <div className="truncate font-medium">{m.name}</div>
                   <div className="truncate text-xs text-slate-500">{m.url}</div>
                 </div>
                 <div className="ml-3 flex shrink-0 items-center gap-2">
-                  <span className="font-mono text-xs text-slate-500">{formatMs(m.responseMs)}</span>
-                  <Badge tone={m.status === "up" ? "emerald" : m.status === "down" ? "rose" : "amber"}>{m.status}</Badge>
+                  <span className="tabular-nums font-mono text-xs text-slate-500">{formatMs(m.responseMs)}</span>
+                  <Badge tone={m.status === "up" ? "emerald" : m.status === "down" ? "rose" : "amber"}>
+                    {m.status === "up" ? t("status.up") : m.status === "down" ? t("status.down") : t("status.pending")}
+                  </Badge>
                 </div>
               </div>
             ))}
