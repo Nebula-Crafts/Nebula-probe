@@ -1,0 +1,17 @@
+services:
+  nebula-probe:
+    build: .
+    image: ghcr.io/nebula-crafts/nebula-probe:latest
+    container_name: nebula-probe
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      PORT: "3000"
+      DATA_DIR: /data
+      JWT_SECRET: "${JWT_SECRET:-}"
+      AGENT_SECRET: "${AGENT_SECRET:-}"
+      PROBE_CONCURRENCY: "${PROBE_CONCURRENCY:-50}"
+      PROBE_TICK_MS: "${PROBE_TICK_MS:-1000}"
+    volumes:
+      - "${DATA_DIR:-./data}:/data"

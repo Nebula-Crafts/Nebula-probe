@@ -1,3 +1,9 @@
 packages:
-  - 'frontend'
+  - 'shared'
   - 'backend'
+  - 'frontend'
+
+allowBuilds:
+  '@tailwindcss/oxide': true
+  esbuild: true
+  msw: false

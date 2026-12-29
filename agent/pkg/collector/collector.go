@@ -3,189 +3,245 @@ package collector
 import (
 	"context"
 	"fmt"
+	"net"
 	"runtime"
+	"strings"
+	"sync"
 	"time"
 
-	"github.com/spf13/viper"
-
-	"github.com/MarSeventh/LunaProbe/agent/pkg/config"
-	"github.com/MarSeventh/LunaProbe/agent/pkg/model"
-	"github.com/MarSeventh/LunaProbe/agent/pkg/utils"
 	"github.com/shirou/gopsutil/v3/cpu"
 	"github.com/shirou/gopsutil/v3/disk"
 	"github.com/shirou/gopsutil/v3/host"
 	"github.com/shirou/gopsutil/v3/load"
 	"github.com/shirou/gopsutil/v3/mem"
-	"github.com/shirou/gopsutil/v3/net"
+	psnet "github.com/shirou/gopsutil/v3/net"
+	"github.com/shirou/gopsutil/v3/process"
 )
 
-// Collector 定义数据收集器接口
-type Collector interface {
-	Collect(ctx context.Context) (*model.SystemInfo, error)
-	CollectBatch(ctx context.Context) ([]*model.SystemInfo, error) // 批量采集一段时间内的系统信息
+type DiskMetric struct {
+	Device    string  `json:"device"`
+	Mount     string  `json:"mount"`
+	Total     uint64  `json:"total"`
+	Used      uint64  `json:"used"`
+	Free      uint64  `json:"free"`
+	UsageRate float64 `json:"usageRate"`
+	FSType    string  `json:"fsType"`
 }
 
-// DefaultCollector 是默认的数据收集器实现
-type DefaultCollector struct{}
-
-// NewCollector 创建一个新的数据收集器
-func NewCollector() Collector {
-	return &DefaultCollector{}
+type NetMetric struct {
+	Iface     string  `json:"iface"`
+	BytesSent uint64  `json:"bytesSent"`
+	BytesRecv uint64  `json:"bytesRecv"`
+	RxRate    float64 `json:"rxRate"`
+	TxRate    float64 `json:"txRate"`
 }
 
-// Collect 收集系统信息
-func (c *DefaultCollector) Collect(ctx context.Context) (*model.SystemInfo, error) {
-	info := &model.SystemInfo{
-		Timestamp: time.Now(),
-		Keepalive: config.Interval,
-	}
-
-	info.Token = config.Token
-
-	// 获取主机信息
-	hostInfo, err := host.Info()
-	if err != nil {
-		return nil, fmt.Errorf("获取主机信息失败: %w", err)
-	}
-	info.Hostname = hostInfo.Hostname
-	info.BootTime = hostInfo.BootTime
-	info.Uptime = hostInfo.Uptime
-	info.Platform = hostInfo.Platform
-	info.OS = hostInfo.OS
-	// 设置操作系统版本，格式化为更有意义的信息
-	info.Version = fmt.Sprintf("%s %s (%s)", hostInfo.Platform, hostInfo.PlatformVersion, hostInfo.KernelVersion)
-
-	// 获取本地IP地址
-	info.IPAddresses = utils.GetLocalIPs()
-
-	// 获取CPU信息
-	cpuPercent, err := cpu.Percent(time.Second, false)
-	if err != nil {
-		return nil, fmt.Errorf("获取CPU使用率失败: %w", err)
-	}
-
-	cpuInfo, err := cpu.Info()
-	if err != nil {
-		return nil, fmt.Errorf("获取CPU信息失败: %w", err)
-	}
-
-	var modelName string
-	if len(cpuInfo) > 0 {
-		modelName = cpuInfo[0].ModelName
-	}
-
-	info.CPUInfo = model.CPUInfo{
-		Usage:     cpuPercent[0],
-		Cores:     runtime.NumCPU(),
-		ModelName: modelName,
-	}
-
-	// 获取内存信息
-	memInfo, err := mem.VirtualMemory()
-	if err != nil {
-		return nil, fmt.Errorf("获取内存信息失败: %w", err)
-	}
-
-	info.MemoryInfo = model.MemoryInfo{
-		Total:     memInfo.Total,
-		Used:      memInfo.Used,
-		Free:      memInfo.Free,
-		UsageRate: memInfo.UsedPercent,
-	}
-
-	// 获取磁盘信息
-	configDevices := viper.GetStringSlice("devices")
-	deviceSet := make(map[string]struct{})
-	for _, d := range configDevices {
-		deviceSet[d] = struct{}{}
-	}
-
-	partitions, err := disk.Partitions(false)
-	if err != nil {
-		return nil, fmt.Errorf("获取磁盘分区信息失败: %w", err)
-	}
-
-	for _, partition := range partitions {
-		// 如果指定了设备列表，并且当前分区不在列表中，则跳过
-		if len(configDevices) > 0 {
-			_, deviceMatch := deviceSet[partition.Device]
-			_, mountpointMatch := deviceSet[partition.Mountpoint]
-			if !deviceMatch && !mountpointMatch {
-				continue
-			}
-		}
-
-		usage, err := disk.Usage(partition.Mountpoint)
-		if err != nil {
-			// log.Printf("获取磁盘 %s 使用情况失败: %v", partition.Mountpoint, err) // 可选的日志记录
-			continue
-		}
-
-		diskInfo := model.DiskInfo{
-			Device:     partition.Device,
-			MountPoint: partition.Mountpoint,
-			Total:      usage.Total,
-			Used:       usage.Used,
-			Free:       usage.Free,
-			UsageRate:  usage.UsedPercent,
-			FSType:     partition.Fstype,
-		}
-		info.DiskInfo = append(info.DiskInfo, diskInfo)
-	}
-
-	// 获取网络信息
-	configInterfaces := viper.GetStringSlice("interfaces")
-	interfaceSet := make(map[string]struct{})
-	for _, i := range configInterfaces {
-		interfaceSet[i] = struct{}{}
-	}
-
-	netIOCounters, err := net.IOCounters(true)
-	if err != nil {
-		return nil, fmt.Errorf("获取网络信息失败: %w", err)
-	}
-
-	for _, netIO := range netIOCounters {
-		// 如果指定了接口列表，并且当前接口不在列表中，则跳过
-		if len(configInterfaces) > 0 {
-			if _, ok := interfaceSet[netIO.Name]; !ok {
-				continue
-			}
-		}
-		networkInfo := model.NetworkInfo{
-			Interface:   netIO.Name,
-			BytesSent:   netIO.BytesSent,
-			BytesRecv:   netIO.BytesRecv,
-			PacketsSent: netIO.PacketsSent,
-			PacketsRecv: netIO.PacketsRecv,
-		}
-		info.NetworkInfo = append(info.NetworkInfo, networkInfo)
-	}
-
-	// 获取系统负载
-	loadAvg, err := load.Avg()
-	if err == nil {
-		info.LoadInfo = model.LoadInfo{
-			Load1:  loadAvg.Load1,
-			Load5:  loadAvg.Load5,
-			Load15: loadAvg.Load15,
-		}
-	}
-
-	return info, nil
+type TelemetryFrame struct {
+	TS           int64        `json:"ts"`
+	Hostname     string       `json:"hostname"`
+	OS           string       `json:"os"`
+	Version      string       `json:"version"`
+	IPAddresses  []string     `json:"ipAddresses"`
+	BootTime     uint64       `json:"bootTime"`
+	Uptime       uint64       `json:"uptime"`
+	IntervalSec  int          `json:"intervalSec"`
+	CPUUsage     float64      `json:"cpuUsage"`
+	CPUCores     int          `json:"cpuCores"`
+	CPUModel     string       `json:"cpuModel"`
+	MemTotal     uint64       `json:"memTotal"`
+	MemUsed      uint64       `json:"memUsed"`
+	MemFree      uint64       `json:"memFree"`
+	MemUsageRate float64      `json:"memUsageRate"`
+	Load1        float64      `json:"load1"`
+	Load5        float64      `json:"load5"`
+	Load15       float64      `json:"load15"`
+	RxRate       float64      `json:"rxRate"`
+	TxRate       float64      `json:"txRate"`
+	Disks        []DiskMetric `json:"disks"`
+	Networks     []NetMetric  `json:"networks"`
 }
 
-// CollectBatch 在指定时间段内批量收集系统信息，现在只采集一条，以后再扩展
-func (c *DefaultCollector) CollectBatch(ctx context.Context) ([]*model.SystemInfo, error) {
-	// 创建结果切片
-	results := make([]*model.SystemInfo, 0)
+type PortInfo struct {
+	Port        uint32 `json:"port"`
+	Protocol    string `json:"protocol"`
+	BindAddress string `json:"bindAddress"`
+	ProcessName string `json:"processName"`
+	PID         int32  `json:"pid"`
+}
 
-	// 采集第一条数据
-	info, err := c.Collect(ctx)
+type Collector struct {
+	intervalSec int
+	devices     map[string]struct{}
+	ifaces      map[string]struct{}
+	mu          sync.Mutex
+	prevNet     map[string][2]uint64
+	prevNetAt   time.Time
+	cpuModel    string
+}
+
+func New(intervalSec int, devices, ifaces []string) *Collector {
+	devMap := make(map[string]struct{}, len(devices))
+	for _, d := range devices {
+		devMap[d] = struct{}{}
+	}
+	ifMap := make(map[string]struct{}, len(ifaces))
+	for _, n := range ifaces {
+		ifMap[n] = struct{}{}
+	}
+	model := ""
+	if info, err := cpu.Info(); err == nil && len(info) > 0 {
+		model = info[0].ModelName
+	}
+	return &Collector{
+		intervalSec: intervalSec,
+		devices:     devMap,
+		ifaces:      ifMap,
+		prevNet:     make(map[string][2]uint64),
+		cpuModel:    model,
+	}
+}
+
+func (c *Collector) CollectTelemetry(ctx context.Context) (*TelemetryFrame, error) {
+	now := time.Now()
+	hi, err := host.InfoWithContext(ctx)
 	if err != nil {
 		return nil, err
 	}
-	results = append(results, info)
+	pct, err := cpu.PercentWithContext(ctx, 250*time.Millisecond, false)
+	if err != nil || len(pct) == 0 {
+		pct = []float64{0}
+	}
+	vm, err := mem.VirtualMemoryWithContext(ctx)
+	if err != nil {
+		return nil, err
+	}
 
-	return results, nil
+	frame := &TelemetryFrame{
+		TS:           now.UnixMilli(),
+		Hostname:     hi.Hostname,
+		OS:           hi.OS,
+		Version:      fmt.Sprintf("%s %s (%s)", hi.Platform, hi.PlatformVersion, hi.KernelVersion),
+		IPAddresses:  localIPs(),
+		BootTime:     hi.BootTime,
+		Uptime:       hi.Uptime,
+		IntervalSec:  c.intervalSec,
+		CPUUsage:     pct[0],
+		CPUCores:     runtime.NumCPU(),
+		CPUModel:     c.cpuModel,
+		MemTotal:     vm.Total,
+		MemUsed:      vm.Used,
+		MemFree:      vm.Free,
+		MemUsageRate: vm.UsedPercent,
+	}
+
+	if avg, err := load.AvgWithContext(ctx); err == nil {
+		frame.Load1, frame.Load5, frame.Load15 = avg.Load1, avg.Load5, avg.Load15
+	}
+
+	if parts, err := disk.PartitionsWithContext(ctx, false); err == nil {
+		for _, p := range parts {
+			if len(c.devices) > 0 {
+				_, okD := c.devices[p.Device]
+				_, okM := c.devices[p.Mountpoint]
+				if !okD && !okM {
+					continue
+				}
+			}
+			if u, err := disk.UsageWithContext(ctx, p.Mountpoint); err == nil && u.Total > 0 {
+				frame.Disks = append(frame.Disks, DiskMetric{
+					Device: p.Device, Mount: p.Mountpoint, Total: u.Total,
+					Used: u.Used, Free: u.Free, UsageRate: u.UsedPercent, FSType: p.Fstype,
+				})
+			}
+		}
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	dt := now.Sub(c.prevNetAt).Seconds()
+	if counters, err := psnet.IOCountersWithContext(ctx, true); err == nil {
+		for _, io := range counters {
+			if len(c.ifaces) > 0 {
+				if _, ok := c.ifaces[io.Name]; !ok {
+					continue
+				}
+			}
+			var rxRate, txRate float64
+			if prev, ok := c.prevNet[io.Name]; ok && dt > 0 {
+				if io.BytesRecv >= prev[0] {
+					rxRate = float64(io.BytesRecv-prev[0]) / dt
+				}
+				if io.BytesSent >= prev[1] {
+					txRate = float64(io.BytesSent-prev[1]) / dt
+				}
+			}
+			c.prevNet[io.Name] = [2]uint64{io.BytesRecv, io.BytesSent}
+			if !strings.HasPrefix(strings.ToLower(io.Name), "lo") {
+				frame.RxRate += rxRate
+				frame.TxRate += txRate
+			}
+			frame.Networks = append(frame.Networks, NetMetric{
+				Iface: io.Name, BytesSent: io.BytesSent, BytesRecv: io.BytesRecv,
+				RxRate: rxRate, TxRate: txRate,
+			})
+		}
+		c.prevNetAt = now
+	}
+	return frame, nil
+}
+
+func (c *Collector) CollectPorts() ([]PortInfo, error) {
+	conns, err := psnet.Connections("inet")
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{})
+	var ports []PortInfo
+	for _, conn := range conns {
+		proto := ""
+		if conn.Type == 1 && conn.Status == "LISTEN" {
+			proto = "tcp"
+		} else if conn.Type == 2 && conn.Laddr.Port > 0 {
+			proto = "udp"
+		}
+		if proto == "" || conn.Laddr.Port == 0 {
+			continue
+		}
+		key := fmt.Sprintf("%d/%s", conn.Laddr.Port, proto)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		procName := ""
+		if conn.Pid > 0 {
+			if p, err := process.NewProcess(conn.Pid); err == nil {
+				if name, err := p.Name(); err == nil {
+					procName = name
+				}
+			}
+		}
+		bind := conn.Laddr.IP
+		if bind == "" {
+			bind = "0.0.0.0"
+		}
+		ports = append(ports, PortInfo{
+			Port: conn.Laddr.Port, Protocol: proto, BindAddress: bind,
+			ProcessName: procName, PID: conn.Pid,
+		})
+	}
+	return ports, nil
+}
+
+func localIPs() []string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, a := range addrs {
+		if ipNet, ok := a.(*net.IPNet); ok && !ipNet.IP.IsLoopback() {
+			out = append(out, ipNet.IP.String())
+		}
+	}
+	return out
 }

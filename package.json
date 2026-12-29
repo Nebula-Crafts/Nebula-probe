@@ -1,27 +1,31 @@
 {
-  "name": "lunaprobe",
-  "version": "1.0.0",
-  "description": "LunaProbe — website and server monitoring on Cloudflare Workers and D1",
+  "name": "nebula-probe",
+  "version": "2.0.0",
+  "description": "Nebula-probe — high-precision self-hosted website, host, port & web-attack monitoring platform",
   "private": true,
-  "cloudflare": {
-    "bindings": {
-      "JWT_SECRET": {
-        "description": "Run `openssl rand -hex 32` to generate a secret for sign-in and SSH authorization."
-      },
-      "AGENT_SECRET": {
-        "description": "Run `openssl rand -hex 32` again for Agent registration. Use a different value from JWT_SECRET."
-      }
-    }
-  },
+  "type": "module",
   "scripts": {
-    "dev:frontend": "cd frontend && pnpm run dev",
-    "dev:backend": "cd backend && pnpm run dev",
-    "build:frontend": "cd frontend && pnpm run build",
-    "build:backend": "cd backend && pnpm run build",
-    "generate": "cd backend && pnpm run db:generate",
+    "dev:backend": "pnpm --filter @nebula/backend dev",
+    "dev:frontend": "pnpm --filter @nebula/frontend dev",
+    "build:frontend": "pnpm --filter @nebula/frontend build",
+    "build:backend": "pnpm --filter @nebula/backend build",
     "build": "pnpm run build:frontend && pnpm run build:backend",
-    "deploy": "pnpm --dir backend exec wrangler deploy --config ../wrangler.toml",
-    "dev:preview": "pnpm run build && cd backend && pnpm run dev",
-    "preview": "cd backend && pnpm run dev"
+    "start": "node backend/dist/server.mjs",
+    "typecheck": "pnpm --filter @nebula/backend typecheck && pnpm --filter @nebula/frontend typecheck",
+    "lint": "eslint --max-warnings=0 shared backend/src frontend/src",
+    "test": "vitest run",
+    "qa": "tsx scripts/qa.ts",
+    "sim:agent": "tsx scripts/sim-agent.ts"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.24.0",
+    "eslint": "^9.24.0",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "eslint-plugin-react-refresh": "^0.4.19",
+    "globals": "^16.0.0",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.29.1",
+    "vitest": "^3.1.1"
   }
 }

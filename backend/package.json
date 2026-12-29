@@ -1,39 +1,25 @@
 {
-  "name": "backend",
-  "version": "1.0.0",
-  "main": "dist/index.js",
+  "name": "@nebula/backend",
+  "version": "2.0.0",
+  "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev --test-scheduled --ip 0.0.0.0 --port 8080",
-    "build": "pnpm run generate:migrations && tsc",
-    "deploy": "wrangler deploy",
-    "db:generate": "drizzle-kit generate",
-    "generate:migrations": "tsx scripts/generate-migrations.ts"
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.json --noEmit && esbuild src/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/server.mjs"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "description": "",
   "dependencies": {
-    "@hono/node-server": "^1.13.8",
-    "@types/bcryptjs": "^2.4.6",
-    "@types/jsonwebtoken": "^9.0.9",
-    "@types/node": "^22.13.10",
-    "bcryptjs": "^2.4.3",
-    "dotenv": "^16.5.0",
-    "drizzle-orm": "^0.44.2",
-    "hono": "^4.7.4",
-    "jsonwebtoken": "^9.0.2",
-    "typescript": "^5.8.2",
-    "zod": "^3.22.4"
+    "@hono/node-server": "^1.14.1",
+    "@hono/node-ws": "^1.2.0",
+    "bcryptjs": "^3.0.2",
+    "hono": "^4.7.6",
+    "ws": "^8.18.1",
+    "zod": "^3.24.2"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20250317.0",
-    "cross-env": "^7.0.3",
-    "drizzle-kit": "^0.31.2",
-    "nodemon": "^3.1.9",
-    "ts-node": "^10.9.2",
-    "tsx": "^4.19.4",
-    "wrangler": "^4.13.1"
+    "@types/node": "^22.14.0",
+    "@types/ws": "^8.18.1",
+    "esbuild": "^0.25.5"
   }
 }

@@ -1,0 +1,62 @@
+name: Build and Release nebula-agent
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        platform: [linux, darwin, windows]
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agent/go.mod
+      - name: Run Go tests
+        if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+        working-directory: agent
+        run: go test ./...
+      - name: Build nebula-agent
+        working-directory: agent
+        env:
+          GOOS: ${{ matrix.platform }}
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: "0"
+        run: |
+          version="${GITHUB_REF_NAME:-dev}"
+          pkg="$(go list -m)/cmd"
+          out="nebula-agent-${GOOS}-${GOARCH}$(go env GOEXE)"
+          go build -trimpath -tags netgo,osusergo \
+            -ldflags="-s -w -X ${pkg}.Version=${version} -X ${pkg}.GitCommit=${GITHUB_SHA:0:7} -X ${pkg}.BuildDate=$(date -u +%FT%TZ)" \
+            -o "../dist/${out}" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nebula-agent-${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist/nebula-agent-*
+
+  release:
+    needs: test-and-build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish Release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum nebula-agent-* > SHA256SUMS
+          gh release create "${GITHUB_REF_NAME}" --verify-tag --title "${GITHUB_REF_NAME}" --generate-notes nebula-agent-* SHA256SUMS

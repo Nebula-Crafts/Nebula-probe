@@ -1,137 +1,92 @@
-import { terminalUpgrade } from "./api/terminal";
-import { Hono, ExecutionContext } from "hono";
-import { logger } from "hono/logger";
-import { prettyJSON } from "hono/pretty-json";
+import type { IncomingMessage } from "node:http";
+import { serve } from "@hono/node-server";
+import { WebSocketServer } from "ws";
+import { agentIngestPacketSchema } from "../../shared/contracts";
+import { createApp } from "./app";
+import { loadConfig } from "./config";
+import { AppDatabase } from "./db/sqlite";
+import { processAgentPacket } from "./routes/agentIngest";
+import { verifyJwt } from "./security/tokens";
+import { NotifierService } from "./services/notifier";
+import { ProbeScheduler } from "./services/probeScheduler";
+import { TelemetryHub } from "./services/telemetryHub";
 
-import * as seed from "./db";
-import { runMigrations } from "./db/migration";
-import { AppEnv, Bindings } from "./models/db";
-import * as middlewares from "./middlewares";
-import * as jobs from "./jobs";
-import * as api from "./api";
-import * as config from "./config";
+const config = loadConfig();
+const db = new AppDatabase(config.dbPath);
+const notifier = new NotifierService(db);
+const hub = new TelemetryHub(db, notifier);
+const scheduler = new ProbeScheduler(db, hub, notifier, config.probeConcurrency, config.probeTickMs);
+const app = createApp({ config, db, hub, notifier, scheduler });
 
-// 创建Hono应用
-const app = new Hono<AppEnv>();
+const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
+  console.log(`Nebula-probe server listening on http://${info.address}:${info.port}`);
+});
 
-// WebSocket upgrades validate a scoped ticket instead of the API bearer token.
-// Register before HTTP-only middleware so it cannot clone a 101 response.
-app.get("/api/agents/:id/ssh", terminalUpgrade);
+const wss = new WebSocketServer({ noServer: true });
 
-// 中间件，需要作为服务端接收所有来源客户端的请求
-app.use("*", logger());
-app.use("*", middlewares.corsMiddleware);
-app.use("*", prettyJSON());
-app.use("*", middlewares.jwtMiddleware);
+server.on("upgrade", (req: IncomingMessage, socket, head) => {
+  const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
 
-// 公共路由
-app.get("/", (c) => c.json({ message: "LunaProbe API 服务正在运行" }));
-
-// 路由注册
-app.route("/api/auth", api.auth);
-app.route("/api/monitors", api.monitors);
-app.route("/api/agents", api.agents);
-app.route("/api/users", api.users);
-app.route("/api/status", api.status);
-app.route("/api/notifications", api.notifications);
-app.route("/api/dashboard", api.dashboard);
-app.route("/api/settings", api.settings);
-app.route("/api/backups", api.backups);
-app.route("/api/subscriptions", api.subscriptions);
-
-// 静态文件路由 - 处理所有非 API 请求，返回前端应用
-app.get("*", async (c) => {
-  const url = new URL(c.req.url);
-  
-  // 如果是 API 路由，跳过静态文件处理
-  if (url.pathname.startsWith("/api/")) {
-    return c.notFound();
-  }
-  
-  try {
-    // 尝试获取请求的静态文件
-    const asset = await c.env.ASSETS.fetch(c.req.url);
-    
-    // 如果文件存在，直接返回
-    if (asset.status === 200) {
-      return asset;
+  if (url.pathname === "/api/live") {
+    const token = url.searchParams.get("token") ?? "";
+    const claims = verifyJwt(token, config.jwtSecret);
+    const sv = db.getSetting("session_version");
+    if (!claims || !sv || claims.sv !== sv) {
+      socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+      socket.destroy();
+      return;
     }
-    
-    // 如果文件不存在，返回 index.html 以支持 React Router
-    const indexUrl = new URL("/index.html", c.req.url);
-    const indexAsset = await c.env.ASSETS.fetch(indexUrl.toString());
-    
-    if (indexAsset.status === 200) {
-      // 设置正确的 Content-Type
-      const response = new Response(indexAsset.body, {
-        status: 200,
-        headers: {
-          "Content-Type": "text/html; charset=utf-8",
-          "Cache-Control": "no-cache"
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      hub.addViewer(ws, claims.sub);
+      ws.on("close", () => hub.removeViewer(ws));
+      ws.on("error", () => hub.removeViewer(ws));
+    });
+    return;
+  }
+
+  if (url.pathname === "/api/agent/ws") {
+    const token = (req.headers["x-agent-token"] as string | undefined) ?? url.searchParams.get("token") ?? "";
+    const agent = db.get<{ id: number; name: string; created_by: number }>(
+      "SELECT id, name, created_by FROM agents WHERE token = ?",
+      token.trim()
+    );
+    if (!agent) {
+      socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    const remoteIp =
+      (req.headers["x-forwarded-for"] as string | undefined)?.split(",")[0]?.trim() ||
+      req.socket.remoteAddress?.replace(/^::ffff:/, "");
+
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      ws.on("message", (raw) => {
+        try {
+          const parsed = agentIngestPacketSchema.safeParse(JSON.parse(raw.toString("utf8")));
+          if (parsed.success) {
+            processAgentPacket(db, hub, notifier, { id: agent.id, name: agent.name, createdBy: agent.created_by }, parsed.data, remoteIp);
+          }
+        } catch {
+          // Ignore malformed frame without crashing stream
         }
       });
-      return response;
-    }
-    
-    return c.notFound();
-  } catch (error) {
-    console.error("静态文件服务错误:", error);
-    return c.text("Internal Server Error", 500);
+    });
+    return;
   }
+
+  socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
+  socket.destroy();
 });
-// 数据库状态标志，用于记录数据库初始化状态
-let dbInitialized = false;
-let schemaReady = false;
 
-// 导出 fetch 函数供 Cloudflare Workers 使用
-export default {
-  // 处理 HTTP 请求
-  async fetch(request: Request, env: Bindings, ctx: ExecutionContext) {
+scheduler.start();
 
-    // 如果是 OPTIONS 请求，直接处理
-    if (request.method === "OPTIONS") {
-      return new Response(null, {
-        status: 204,
-        headers: {
-          "Access-Control-Allow-Origin": "*",
-          "Access-Control-Allow-Methods":
-            "GET, POST, PUT, DELETE, OPTIONS, PATCH",
-          "Access-Control-Allow-Headers":
-            "Content-Type, Authorization, X-Requested-With",
-          "Access-Control-Max-Age": "86400",
-        },
-      });
-    }
-
-
-    // 初始化 drizzle 实例
-    config.initDb(env);
-
-    // 如果数据库尚未初始化，则进行初始化检查
-    if (!dbInitialized) {
-      console.log("首次请求，检查数据库状态...");
-      const initResult = await seed.checkAndInitializeDatabase(env.DB);
-      dbInitialized = initResult.initialized;
-      schemaReady = initResult.initialized;
-      console.log("数据库检查结果:", initResult.message);
-    }
-
-    // 处理请求
-    return app.fetch(request, env, ctx);
-  },
-
-  // 添加定时任务，每分钟执行一次监控检查和客户端状态检查
-  async scheduled(event: any, env: any, ctx: any) {
-    try {
-      // 初始化 drizzle 实例
-      config.initDb(env);
-      if (!schemaReady) {
-        await runMigrations(env.DB);
-        schemaReady = true;
-      }
-      await jobs.runScheduledTasks(event, env, ctx);
-    } catch (error) {
-      console.error("定时任务执行出错:", error);
-    }
-  },
+const shutdown = () => {
+  scheduler.stop();
+  wss.close();
+  server.close(() => {
+    db.close();
+    process.exit(0);
+  });
 };
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
