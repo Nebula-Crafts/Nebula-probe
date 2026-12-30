@@ -14,6 +14,8 @@ import (
 	"time"
 )
 
+const maxTrackedIPs = 4096
+
 type Event struct {
 	SourceIP   string `json:"sourceIp"`
 	AttackType string `json:"attackType"`
@@ -29,7 +31,22 @@ type Event struct {
 	OccurredAt string `json:"occurredAt"`
 }
 
-type rule struct {
+type RuleSpec struct {
+	ID         string `json:"id"`
+	AttackType string `json:"attackType"`
+	Severity   string `json:"severity"`
+	Target     string `json:"target"`
+	Pattern    string `json:"pattern"`
+}
+
+type PolicyConfig struct {
+	CCWindowSec int        `json:"ccWindowSec"`
+	CCThreshold int        `json:"ccThreshold"`
+	IPWhitelist []string   `json:"ipWhitelist"`
+	Rules       []RuleSpec `json:"rules"`
+}
+
+type compiledRule struct {
 	id         string
 	attackType string
 	severity   string
@@ -37,7 +54,7 @@ type rule struct {
 	pattern    *regexp.Regexp
 }
 
-var rules = []rule{
+var defaultRules = []compiledRule{
 	{
 		id: "sqli-union-or-sleep", attackType: "sqli", severity: "critical", target: "path",
 		pattern: regexp.MustCompile(`(?i)(\bunion\b[\s+%20]+(all[\s+%20]+)?\bselect\b|(%27|'|\b)\s*or\s+['"]?\d+['"]?\s*=\s*['"]?\d+|\bsleep\s*\(\s*\d+|\bbenchmark\s*\(|information_schema)`),
@@ -139,11 +156,60 @@ type Analyzer struct {
 	mu        sync.Mutex
 	window    time.Duration
 	threshold int
+	whitelist map[string]struct{}
+	rules     []compiledRule
 	hits      map[string][]time.Time
 }
 
 func NewAnalyzer(window time.Duration, threshold int) *Analyzer {
-	return &Analyzer{window: window, threshold: threshold, hits: make(map[string][]time.Time)}
+	rulesCopy := make([]compiledRule, len(defaultRules))
+	copy(rulesCopy, defaultRules)
+	return &Analyzer{
+		window:    window,
+		threshold: threshold,
+		whitelist: make(map[string]struct{}),
+		rules:     rulesCopy,
+		hits:      make(map[string][]time.Time),
+	}
+}
+
+func (a *Analyzer) ApplyPolicy(cfg PolicyConfig) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if cfg.CCWindowSec >= 1 && cfg.CCWindowSec <= 300 {
+		a.window = time.Duration(cfg.CCWindowSec) * time.Second
+	}
+	if cfg.CCThreshold >= 5 && cfg.CCThreshold <= 10000 {
+		a.threshold = cfg.CCThreshold
+	}
+	wl := make(map[string]struct{}, len(cfg.IPWhitelist))
+	for _, ip := range cfg.IPWhitelist {
+		if trimmed := strings.TrimSpace(ip); trimmed != "" {
+			wl[trimmed] = struct{}{}
+		}
+	}
+	a.whitelist = wl
+
+	if len(cfg.Rules) > 0 {
+		compiled := make([]compiledRule, 0, len(cfg.Rules))
+		for _, r := range cfg.Rules {
+			if r.Pattern == "" || len(r.Pattern) > 512 {
+				continue
+			}
+			re, err := regexp.Compile("(?i)" + r.Pattern)
+			if err != nil {
+				continue
+			}
+			compiled = append(compiled, compiledRule{
+				id:         r.ID,
+				attackType: r.AttackType,
+				severity:   r.Severity,
+				target:     r.Target,
+				pattern:    re,
+			})
+		}
+		a.rules = compiled
+	}
 }
 
 func (a *Analyzer) Inspect(line string, now time.Time) []Event {
@@ -155,8 +221,47 @@ func (a *Analyzer) Inspect(line string, now time.Time) []Event {
 	if err != nil {
 		decoded = p.path
 	}
+
+	a.mu.Lock()
+	if _, ok := a.whitelist[p.ip]; ok {
+		a.mu.Unlock()
+		return nil
+	}
+	activeRules := a.rules
+	window := a.window
+	threshold := a.threshold
+
+	cutoff := now.Add(-window)
+	prev := a.hits[p.ip]
+	recent := prev[:0]
+	for _, ts := range prev {
+		if ts.After(cutoff) {
+			recent = append(recent, ts)
+		}
+	}
+	recent = append(recent, now)
+	a.hits[p.ip] = recent
+	count := len(recent)
+
+	if len(a.hits) > maxTrackedIPs {
+		for ip, times := range a.hits {
+			if len(times) == 0 || !times[len(times)-1].After(cutoff) {
+				delete(a.hits, ip)
+			}
+		}
+		for ip := range a.hits {
+			if len(a.hits) <= maxTrackedIPs {
+				break
+			}
+			if ip != p.ip {
+				delete(a.hits, ip)
+			}
+		}
+	}
+	a.mu.Unlock()
+
 	var out []Event
-	for _, r := range rules {
+	for _, r := range activeRules {
 		haystack := p.ua
 		if r.target == "path" {
 			haystack = p.path + " " + decoded
@@ -172,23 +277,9 @@ func (a *Analyzer) Inspect(line string, now time.Time) []Event {
 		}
 	}
 
-	a.mu.Lock()
-	cutoff := now.Add(-a.window)
-	prev := a.hits[p.ip]
-	recent := prev[:0]
-	for _, ts := range prev {
-		if ts.After(cutoff) {
-			recent = append(recent, ts)
-		}
-	}
-	recent = append(recent, now)
-	a.hits[p.ip] = recent
-	count := len(recent)
-	a.mu.Unlock()
-
-	if count == a.threshold || (count > a.threshold && count%a.threshold == 0) {
+	if count == threshold || (count > threshold && count%threshold == 0) {
 		sev := "high"
-		if count >= a.threshold*3 {
+		if count >= threshold*3 {
 			sev = "critical"
 		}
 		out = append(out, Event{
@@ -209,6 +300,10 @@ type Watcher struct {
 
 func NewWatcher(paths []string, onBatch func([]Event)) *Watcher {
 	return &Watcher{paths: paths, analyzer: NewAnalyzer(10*time.Second, 60), onBatch: onBatch}
+}
+
+func (w *Watcher) ApplyPolicy(cfg PolicyConfig) {
+	w.analyzer.ApplyPolicy(cfg)
 }
 
 func (w *Watcher) Run(ctx context.Context) {

@@ -159,3 +159,21 @@ export function getCountryDisplayName(code: string, lang: "zh" | "en" = "zh"): s
   if (meta) return lang === "zh" ? meta.zh : meta.en;
   return norm || (lang === "zh" ? "未知地区" : "Unknown");
 }
+
+export function isPrivateOrLoopbackIp(ip?: string | null): boolean {
+  if (!ip) return true;
+  const s = ip.trim().toLowerCase().replace(/^::ffff:/, "");
+  if (!s || s === "::1" || s === "localhost" || s.startsWith("fe80:") || s.startsWith("fc") || s.startsWith("fd")) {
+    return true;
+  }
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  if (a === 127 || a === 10 || a === 0) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+

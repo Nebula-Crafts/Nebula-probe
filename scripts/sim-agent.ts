@@ -103,8 +103,8 @@ async function main() {
       ws.send(JSON.stringify({ kind: "security", events }));
     }
 
-    let rxTotal = 52_000_000;
-    let txTotal = 31_000_000;
+    let rxTotal = 148_500_000_000;
+    let txTotal = 92_300_000_000;
     let tick = 0;
     const sendFrame = () => {
       if (ws.readyState !== WebSocket.OPEN) return;

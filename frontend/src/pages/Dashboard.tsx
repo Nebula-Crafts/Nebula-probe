@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight, Globe, Radar, Server, ShieldAlert } from "lucide-react";
-import type { TelemetryFrame } from "@shared/contracts";
+import type { Renewal, TelemetryFrame, TrafficPlan } from "@shared/contracts";
 import { formatMs } from "@shared/format";
-import { resolveHostCountryCode } from "@shared/geo";
+import { getCountryDisplayName, resolveHostCountryCode } from "@shared/geo";
 import { apiFetch } from "@/lib/api";
 import { useApp } from "@/providers/appContext";
 import { Badge, Card, StatCard } from "@/components/ui";
@@ -22,6 +22,8 @@ interface DashboardData {
     os: string;
     uptime: number;
     geo: { country?: string; city?: string; lat?: number; lon?: number } | null;
+    renewal?: Renewal | null;
+    trafficPlan?: TrafficPlan | null;
     latest: TelemetryFrame | null;
   }>;
   security: { totalHits: number; criticalHigh: number; uniqueIps: number };
@@ -56,6 +58,15 @@ export default function Dashboard() {
   const monitorsUp = data?.monitors.filter((m) => m.status === "up").length ?? 0;
   const agentsOnline = data?.agents.filter((a) => a.status === "active").length ?? 0;
 
+  const regionStats = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const a of data?.agents ?? []) {
+      const code = resolveHostCountryCode(a.geo, a.name) || "UNKNOWN";
+      counts.set(code, (counts.get(code) ?? 0) + 1);
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  }, [data?.agents]);
+
   return (
     <div className="space-y-6">
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -89,27 +100,75 @@ export default function Dashboard() {
         />
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-3">
-        <Card className="flex flex-col justify-between">
-          <div className="mb-2 flex items-center justify-between">
+      <div className="grid items-start gap-6 lg:grid-cols-3">
+        <Card data-testid="dashboard-globe-card" className="space-y-4 lg:sticky lg:top-20">
+          <div className="flex items-center justify-between gap-2">
             <h2 className="font-semibold tracking-tight">{t("dash.globeTitle")}</h2>
-            <Badge tone="sky">
-              {data?.agents.length ?? 0} {t("dash.nodesUnit")}
+            <Badge tone={agentsOnline === (data?.agents.length ?? 0) && agentsOnline > 0 ? "emerald" : "sky"}>
+              {agentsOnline} / {data?.agents.length ?? 0} {t("status.active")}
             </Badge>
           </div>
-          <div className="my-1 rounded-xl border border-slate-200/60 bg-slate-950/[0.03] py-2 dark:border-white/[0.06] dark:bg-slate-950/60">
+
+          <div className="rounded-xl border border-slate-200/60 bg-slate-950/[0.03] py-2 dark:border-white/[0.06] dark:bg-slate-950/60">
             <EarthGlobe pins={pins} />
           </div>
-          <div className="mt-3 flex flex-wrap gap-2">
-            {(data?.agents ?? []).slice(0, 6).map((a) => (
-              <Link key={a.id} to={`/agents/${a.id}`}>
-                <Badge tone={a.status === "active" ? "emerald" : "rose"}>
-                  <CountryFlag code={resolveHostCountryCode(a.geo, a.name)} lang={lang} className="h-3 w-[18px]" />
-                  {a.name} {a.geo?.city ? `· ${a.geo.city}` : ""}
-                </Badge>
-              </Link>
-            ))}
-          </div>
+
+          {regionStats.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {regionStats.map(([code, count]) => (
+                <span
+                  key={code}
+                  className="tabular-nums inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 bg-slate-50/90 px-2 py-1 text-[11px] font-medium text-slate-600 dark:border-white/[0.08] dark:bg-slate-950/60 dark:text-slate-300"
+                >
+                  <CountryFlag code={code === "UNKNOWN" ? "" : code} lang={lang} className="h-3 w-[18px]" />
+                  <span>{getCountryDisplayName(code === "UNKNOWN" ? "" : code, lang)}</span>
+                  <span className="font-mono text-sky-500">×{count}</span>
+                </span>
+              ))}
+            </div>
+          )}
+
+          {(data?.agents.length ?? 0) > 0 && (
+            <div className="max-h-60 space-y-1.5 overflow-y-auto border-t border-slate-200/70 pt-3 dark:border-white/[0.06]">
+              {(data?.agents ?? []).map((a) => {
+                const liveList = liveFrames[a.id];
+                const latestFrame = liveList?.[liveList.length - 1] ?? a.latest;
+                const code = resolveHostCountryCode(a.geo, a.name);
+                const online = a.status === "active";
+                return (
+                  <Link
+                    key={a.id}
+                    to={`/agents/${a.id}`}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/70 bg-slate-50/75 px-3 py-2 text-xs transition hover:border-sky-500/45 dark:border-white/[0.06] dark:bg-slate-950/55 dark:hover:border-sky-400/40"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span
+                        className={`h-2 w-2 shrink-0 rounded-full ${
+                          online ? "bg-emerald-400 shadow-[0_0_6px_#34d399]" : "bg-rose-500"
+                        }`}
+                      />
+                      <CountryFlag code={code} lang={lang} className="h-3 w-[18px]" />
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-slate-800 dark:text-slate-100">{a.name}</div>
+                        <div className="truncate text-[10px] text-slate-400">
+                          {getCountryDisplayName(code, lang)}
+                          {a.geo?.city ? ` · ${a.geo.city}` : ""}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="tabular-nums shrink-0 text-right font-mono">
+                      <div className="text-[11px] font-semibold text-sky-600 dark:text-sky-400">
+                        {latestFrame ? `CPU ${latestFrame.cpuUsage.toFixed(1)}%` : "-"}
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        {latestFrame ? `${t("agent.mem")} ${latestFrame.memUsageRate.toFixed(0)}%` : t("status.inactive")}
+                      </div>
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
+          )}
         </Card>
 
         <Card className="lg:col-span-2">
@@ -122,7 +181,7 @@ export default function Dashboard() {
           {!data?.agents.length ? (
             <div className="py-10 text-center text-sm text-slate-400">{t("common.empty")}</div>
           ) : (
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
               {data.agents.map((agent) => (
                 <HostProbeCard
                   key={agent.id}

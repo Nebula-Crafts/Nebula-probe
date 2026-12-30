@@ -200,11 +200,29 @@ export const agentAlertRuleSchema = z.object({
   memoryThreshold: z.number().min(1).max(100).default(85),
   onDisk: z.boolean().default(true),
   diskThreshold: z.number().min(1).max(100).default(90),
+  cooldownSec: z.number().int().min(30).max(86400).default(300),
   onSecurity: z.boolean().default(true),
   onPortChange: z.boolean().default(true),
   channels: z.array(z.number().int().positive()).default([]),
 });
 export type AgentAlertRule = z.infer<typeof agentAlertRuleSchema>;
+
+export const securityRuleInputSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  attackType: z.enum(["sqli", "xss", "path_traversal", "sensitive_scan", "malicious_bot"]),
+  severity: z.enum(ATTACK_SEVERITIES),
+  target: z.enum(["path", "ua"]),
+  pattern: z.string().trim().min(2).max(512),
+  enabled: z.boolean().default(true),
+});
+export type SecurityRuleInput = z.infer<typeof securityRuleInputSchema>;
+
+export const securityPolicySchema = z.object({
+  ccWindowSec: z.number().int().min(1).max(300).default(10),
+  ccThreshold: z.number().int().min(5).max(10000).default(60),
+  ipWhitelist: z.array(z.string().trim().min(1).max(64)).max(200).default([]),
+});
+export type SecurityPolicy = z.infer<typeof securityPolicySchema>;
 
 export const alertOverrideSchema = z.discriminatedUnion("mode", [
   z.object({ mode: z.literal("inherit") }),

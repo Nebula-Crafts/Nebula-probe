@@ -223,7 +223,7 @@ export function EarthGlobe({ pins }: { pins: GlobePin[] }) {
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
-      className="mx-auto block max-w-full cursor-grab active:cursor-grabbing"
+      className="mx-auto block max-w-full touch-none cursor-grab active:cursor-grabbing"
     />
   );
 }

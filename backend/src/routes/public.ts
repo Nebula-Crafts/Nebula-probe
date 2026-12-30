@@ -1,17 +1,42 @@
 import { Hono } from "hono";
-import type { TelemetryFrame } from "../../../shared/contracts";
+import type { TelemetryFrame, TrafficMode } from "../../../shared/contracts";
+import { computeDiskSummary, computeNetworkTotals } from "../../../shared/format";
 import type { AppEnv } from "../types";
 
 function projectPublicTelemetry(frame: TelemetryFrame) {
+  const disk = computeDiskSummary(frame.disks);
+  const net = computeNetworkTotals(frame.networks);
   return {
     ts: frame.ts,
     cpuUsage: frame.cpuUsage,
+    cpuCores: frame.cpuCores,
+    memTotal: frame.memTotal,
+    memUsed: frame.memUsed,
     memUsageRate: frame.memUsageRate,
+    diskTotal: disk.total,
+    diskUsed: disk.used,
+    diskUsageRate: disk.percent,
     rxRate: frame.rxRate,
     txRate: frame.txRate,
+    netTotalRx: net.download,
+    netTotalTx: net.upload,
     uptime: frame.uptime ?? 0,
     load1: frame.load1,
   };
+}
+
+function projectPublicTrafficPlan(raw: string | null) {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { quotaBytes?: number | null; resetDay?: number; mode?: TrafficMode };
+    return {
+      quotaBytes: typeof parsed.quotaBytes === "number" && parsed.quotaBytes > 0 ? parsed.quotaBytes : null,
+      resetDay: typeof parsed.resetDay === "number" ? parsed.resetDay : 1,
+      mode: parsed.mode ?? ("sum" as TrafficMode),
+    };
+  } catch {
+    return null;
+  }
 }
 
 function projectPublicGeo(raw: string | null) {
@@ -64,9 +89,9 @@ publicRoutes.get("/status/:userId", (c) => {
 
   const agents = db.all<{
     id: number; name: string; status: string; os: string; uptime: number;
-    group_name: string | null; geo_json: string | null; last_seen: string | null;
+    group_name: string | null; geo_json: string | null; traffic_json: string | null; last_seen: string | null;
   }>(
-    `SELECT a.id, a.name, a.status, a.os, a.uptime, a.group_name, a.geo_json, a.last_seen
+    `SELECT a.id, a.name, a.status, a.os, a.uptime, a.group_name, a.geo_json, a.traffic_json, a.last_seen
      FROM agents a
      INNER JOIN status_page_agents spa ON spa.agent_id = a.id
      WHERE spa.config_id = ?
@@ -86,6 +111,7 @@ publicRoutes.get("/status/:userId", (c) => {
       groupName: a.group_name,
       lastSeen: a.last_seen,
       geo: projectPublicGeo(a.geo_json),
+      trafficPlan: projectPublicTrafficPlan(a.traffic_json),
       latest: latest ? projectPublicTelemetry(latest) : null,
     };
   });

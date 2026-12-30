@@ -1,4 +1,18 @@
-import type { DiskMetric, NetMetric, TrafficMode } from "./contracts";
+import type { DiskMetric, NetMetric, TrafficMode, TrafficPlan } from "./contracts";
+
+export function formatOsLabel(raw?: string | null): string {
+  const s = (raw ?? "").trim().toLowerCase();
+  if (!s) return "Linux";
+  if (s === "win32" || s.startsWith("win")) return "Windows";
+  if (s === "darwin" || s.includes("mac")) return "macOS";
+  if (s.includes("ubuntu")) return "Ubuntu";
+  if (s.includes("debian")) return "Debian";
+  if (s.includes("centos")) return "CentOS";
+  if (s.includes("alpine")) return "Alpine";
+  if (s.includes("freebsd")) return "FreeBSD";
+  if (s.includes("linux")) return "Linux";
+  return raw!.trim();
+}
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -75,6 +89,47 @@ export function billedTrafficBytes(upload: number, download: number, mode: Traff
     case "max": return Math.max(upload, download);
     case "sum": return upload + download;
   }
+}
+
+export type TrafficHealthLevel = "healthy" | "warning" | "critical";
+
+export interface TrafficHealthSummary {
+  readonly upload: number;
+  readonly download: number;
+  readonly billedBytes: number;
+  readonly quotaBytes: number | null;
+  readonly resetDay: number | null;
+  readonly mode: TrafficMode;
+  readonly percent: number | null;
+  readonly hasQuota: boolean;
+  readonly level: TrafficHealthLevel;
+}
+
+const UNLIMITED_HIGH_RATE_BYTES = 50 * 1024 * 1024; // 50 MB/s burst hint
+
+export function computeTrafficHealth(input: {
+  upload: number;
+  download: number;
+  rxRate?: number;
+  txRate?: number;
+  plan?: Pick<TrafficPlan, "quotaBytes" | "resetDay" | "mode"> | null;
+}): TrafficHealthSummary {
+  const mode: TrafficMode = input.plan?.mode ?? "sum";
+  const upload = Math.max(0, input.upload || 0);
+  const download = Math.max(0, input.download || 0);
+  const billedBytes = billedTrafficBytes(upload, download, mode);
+  const quotaBytes = input.plan?.quotaBytes && input.plan.quotaBytes > 0 ? input.plan.quotaBytes : null;
+  const resetDay = quotaBytes ? (input.plan?.resetDay ?? 1) : null;
+
+  if (quotaBytes) {
+    const percent = Number(((billedBytes / quotaBytes) * 100).toFixed(1));
+    const level: TrafficHealthLevel = percent >= 90 ? "critical" : percent >= 70 ? "warning" : "healthy";
+    return { upload, download, billedBytes, quotaBytes, resetDay, mode, percent, hasQuota: true, level };
+  }
+
+  const totalRate = Math.max(0, input.rxRate ?? 0) + Math.max(0, input.txRate ?? 0);
+  const level: TrafficHealthLevel = totalRate >= UNLIMITED_HIGH_RATE_BYTES ? "warning" : "healthy";
+  return { upload, download, billedBytes, quotaBytes: null, resetDay: null, mode, percent: null, hasQuota: false, level };
 }
 
 export function daysUntil(due: string, today = new Date().toISOString().slice(0, 10)): number {

@@ -48,6 +48,10 @@
   -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 12px, black calc(100% - 14px), transparent 100%);
 }
 
+.pb-safe {
+  padding-bottom: max(1.5rem, env(safe-area-inset-bottom));
+}
+
 @keyframes nebula-pop-in {
   from {
     opacity: 0;

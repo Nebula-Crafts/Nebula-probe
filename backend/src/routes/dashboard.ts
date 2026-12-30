@@ -14,11 +14,13 @@ dashboardRoutes.get("/", (c) => {
   );
 
   const agents = db.all<Record<string, unknown>>(
-    "SELECT id, name, status, hostname, public_ip AS publicIp, os, uptime, group_name AS groupName, geo_json, last_seen AS lastSeen FROM agents WHERE created_by = ? ORDER BY sort_order ASC, id ASC",
+    "SELECT id, name, status, hostname, public_ip AS publicIp, os, uptime, group_name AS groupName, geo_json, renewal_json, traffic_json, last_seen AS lastSeen FROM agents WHERE created_by = ? ORDER BY sort_order ASC, id ASC",
     userId
   ).map((a) => ({
     ...a,
     geo: a.geo_json ? JSON.parse(String(a.geo_json)) : null,
+    renewal: a.renewal_json ? JSON.parse(String(a.renewal_json)) : null,
+    trafficPlan: a.traffic_json ? JSON.parse(String(a.traffic_json)) : null,
     latest: hub.getLatest(Number(a.id)) ?? null,
   }));
 

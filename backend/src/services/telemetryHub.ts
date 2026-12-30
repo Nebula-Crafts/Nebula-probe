@@ -1,5 +1,6 @@
 import type { ServerLiveEvent, TelemetryFrame } from "../../../shared/contracts";
 import { computeDiskSummary } from "../../../shared/format";
+import { isPrivateOrLoopbackIp } from "../../../shared/geo";
 import type { AppDatabase } from "../db/sqlite";
 import type { NotifierService } from "./notifier";
 
@@ -29,14 +30,19 @@ class RingBuffer<T> {
 }
 
 const PERSIST_INTERVAL_MS = 15_000;
-const ALERT_COOLDOWN_MS = 300_000;
+const RECOVERY_HYSTERESIS_PCT = 5;
 const MAX_RING_FRAMES = 600;
+
+interface MetricAlertState {
+  active: boolean;
+  lastSentAt: number;
+}
 
 export class TelemetryHub {
   private readonly buffers = new Map<number, RingBuffer<TelemetryFrame>>();
   private readonly agentOwners = new Map<number, number>();
   private readonly lastPersisted = new Map<number, number>();
-  private readonly lastAlertAt = new Map<string, number>();
+  private readonly metricAlerts = new Map<string, MetricAlertState>();
   private readonly viewers = new Map<LiveSocket, number>();
 
   constructor(
@@ -63,7 +69,9 @@ export class TelemetryHub {
     this.buffers.delete(agentId);
     this.agentOwners.delete(agentId);
     this.lastPersisted.delete(agentId);
-    this.lastAlertAt.delete(`threshold:${agentId}`);
+    this.metricAlerts.delete(`${agentId}:cpu`);
+    this.metricAlerts.delete(`${agentId}:memory`);
+    this.metricAlerts.delete(`${agentId}:disk`);
   }
 
   stats(): { viewerCount: number; bufferedAgents: number } {
@@ -136,7 +144,7 @@ export class TelemetryHub {
       frame.version ?? "",
       frame.ipAddresses?.length ? "1" : "",
       JSON.stringify(frame.ipAddresses ?? []),
-      remoteIp ?? "",
+      remoteIp && !isPrivateOrLoopbackIp(remoteIp) ? remoteIp : "",
       frame.intervalSec,
       frame.bootTime ?? 0,
       frame.bootTime ?? 0,
@@ -189,35 +197,51 @@ export class TelemetryHub {
     }
 
     const disk = computeDiskSummary(frame.disks);
-    const breaches: string[] = [];
-    if (rules.onCpu && frame.cpuUsage >= rules.cpuThreshold) {
-      breaches.push(`CPU ${frame.cpuUsage.toFixed(1)}% >= ${rules.cpuThreshold}%`);
-    }
-    if (rules.onMemory && frame.memUsageRate >= rules.memoryThreshold) {
-      breaches.push(`Memory ${frame.memUsageRate.toFixed(1)}% >= ${rules.memoryThreshold}%`);
-    }
-    if (rules.onDisk && disk.total > 0 && disk.percent >= rules.diskThreshold) {
-      breaches.push(`Disk ${disk.percent.toFixed(1)}% >= ${rules.diskThreshold}%`);
+    const cooldownMs = Math.max(30_000, (rules.cooldownSec ?? 300) * 1000);
+    const nowMs = Date.now();
+    const hostname = frame.hostname || prev?.hostname || agentName;
+
+    const checks: Array<{ key: "cpu" | "memory" | "disk"; label: string; enabled: boolean; value: number; threshold: number }> = [
+      { key: "cpu", label: "CPU", enabled: rules.onCpu, value: frame.cpuUsage, threshold: rules.cpuThreshold },
+      { key: "memory", label: "Memory", enabled: rules.onMemory, value: frame.memUsageRate, threshold: rules.memoryThreshold },
+      { key: "disk", label: "Disk", enabled: rules.onDisk && disk.total > 0, value: disk.percent, threshold: rules.diskThreshold },
+    ];
+
+    for (const item of checks) {
+      const stateKey = `${agentId}:${item.key}`;
+      if (!item.enabled) {
+        this.metricAlerts.delete(stateKey);
+        continue;
+      }
+      const state = this.metricAlerts.get(stateKey) ?? { active: false, lastSentAt: 0 };
+      if (item.value >= item.threshold) {
+        if (!state.active || nowMs - state.lastSentAt >= cooldownMs) {
+          this.metricAlerts.set(stateKey, { active: true, lastSentAt: nowMs });
+          void this.notifier.dispatch(ownerId, "agent", agentId, rules.channels, {
+            name: agentName,
+            hostname,
+            status: `${item.key}_threshold_exceeded`,
+            details: `${item.label} ${item.value.toFixed(1)}% >= ${item.threshold}%`,
+            time: nowIso,
+          });
+        }
+      } else if (state.active && item.value <= Math.max(0, item.threshold - RECOVERY_HYSTERESIS_PCT)) {
+        this.metricAlerts.set(stateKey, { active: false, lastSentAt: nowMs });
+        if (rules.onRecovery) {
+          void this.notifier.dispatch(ownerId, "agent", agentId, rules.channels, {
+            name: agentName,
+            hostname,
+            status: `${item.key}_recovered`,
+            details: `${item.label} recovered to ${item.value.toFixed(1)}% (threshold ${item.threshold}%)`,
+            time: nowIso,
+          });
+        }
+      }
     }
 
-    if (breaches.length > 0) {
-      const key = `threshold:${agentId}`;
-      const nowMs = Date.now();
-      const last = this.lastAlertAt.get(key) ?? 0;
-      if (nowMs - last >= ALERT_COOLDOWN_MS) {
-        this.lastAlertAt.set(key, nowMs);
-        void this.notifier.dispatch(ownerId, "agent", agentId, rules.channels, {
-          name: agentName,
-          hostname: frame.hostname || prev?.hostname || agentName,
-          status: "threshold_exceeded",
-          details: breaches.join(" | "),
-          time: nowIso,
-        });
-      }
-      if (this.lastAlertAt.size > 1024) {
-        for (const [k, ts] of this.lastAlertAt) {
-          if (nowMs - ts >= ALERT_COOLDOWN_MS) this.lastAlertAt.delete(k);
-        }
+    if (this.metricAlerts.size > 1024) {
+      for (const [k, st] of this.metricAlerts) {
+        if (!st.active && nowMs - st.lastSentAt >= cooldownMs) this.metricAlerts.delete(k);
       }
     }
   }

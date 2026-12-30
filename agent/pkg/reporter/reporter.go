@@ -13,8 +13,15 @@ import (
 	"time"
 
 	"github.com/Nebula-Crafts/Nebula-probe/agent/pkg/collector"
+	"github.com/Nebula-Crafts/Nebula-probe/agent/pkg/security"
 	"github.com/gorilla/websocket"
 )
+
+type RegisterMeta struct {
+	PublicIP string
+	Country  string
+	City     string
+}
 
 type Reporter struct {
 	serverURL string
@@ -44,8 +51,8 @@ func New(serverURL, token, version, proxyURL string) *Reporter {
 	}
 }
 
-func (r *Reporter) Register(ctx context.Context, frame *collector.TelemetryFrame) error {
-	payload, err := json.Marshal(map[string]any{
+func (r *Reporter) Register(ctx context.Context, frame *collector.TelemetryFrame, meta RegisterMeta) (*security.PolicyConfig, error) {
+	bodyMap := map[string]any{
 		"token":       r.token,
 		"name":        frame.Hostname,
 		"hostname":    frame.Hostname,
@@ -53,27 +60,66 @@ func (r *Reporter) Register(ctx context.Context, frame *collector.TelemetryFrame
 		"version":     frame.Version,
 		"ipAddresses": frame.IPAddresses,
 		"intervalSec": frame.IntervalSec,
-	})
+	}
+	if meta.PublicIP != "" {
+		bodyMap["publicIp"] = meta.PublicIP
+	}
+	if meta.Country != "" || meta.City != "" {
+		bodyMap["geo"] = map[string]any{
+			"country": strings.ToUpper(strings.TrimSpace(meta.Country)),
+			"city":    strings.TrimSpace(meta.City),
+		}
+	}
+	payload, err := json.Marshal(bodyMap)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.serverURL+"/api/agent/register", bytes.NewReader(payload))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", r.userAgent)
 
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("register HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("register HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	return nil
+	var parsed struct {
+		SecurityPolicy *security.PolicyConfig `json:"securityPolicy"`
+	}
+	_ = json.Unmarshal(body, &parsed)
+	return parsed.SecurityPolicy, nil
+}
+
+func (r *Reporter) FetchPolicy(ctx context.Context) (*security.PolicyConfig, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.serverURL+"/api/agent/policy", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Agent-Token", r.token)
+	req.Header.Set("User-Agent", r.userAgent)
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("policy HTTP %d", resp.StatusCode)
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
+	var parsed struct {
+		SecurityPolicy *security.PolicyConfig `json:"securityPolicy"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, err
+	}
+	return parsed.SecurityPolicy, nil
 }
 
 func (r *Reporter) Enqueue(packet map[string]any) {

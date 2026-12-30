@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import bcrypt from "bcryptjs";
 import { DEFAULT_TEMPLATES } from "../../../shared/notifications";
+import { WEB_ATTACK_RULES } from "../../../shared/security";
 
 const SCHEMA_SQL = `
 PRAGMA journal_mode = WAL;
@@ -222,6 +223,19 @@ CREATE TABLE IF NOT EXISTS notification_history (
   sent_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_notify_hist_ts ON notification_history(sent_at DESC);
+
+CREATE TABLE IF NOT EXISTS security_rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  rule_key TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  attack_type TEXT NOT NULL CHECK (attack_type IN ('sqli', 'xss', 'path_traversal', 'sensitive_scan', 'malicious_bot')),
+  severity TEXT NOT NULL CHECK (severity IN ('low', 'medium', 'high', 'critical')),
+  target TEXT NOT NULL CHECK (target IN ('path', 'ua')),
+  pattern TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  is_builtin INTEGER NOT NULL DEFAULT 0 CHECK (is_builtin IN (0, 1)),
+  updated_at TEXT NOT NULL
+);
 `;
 
 export const BACKUP_CORE_TABLES = [
@@ -236,6 +250,7 @@ export const BACKUP_CORE_TABLES = [
   "notification_channels",
   "notification_templates",
   "notification_rules",
+  "security_rules",
 ] as const;
 
 export const BACKUP_HISTORY_TABLES = [
@@ -363,11 +378,37 @@ export class AppDatabase {
         memoryThreshold: 85,
         onDisk: true,
         diskThreshold: 90,
+        cooldownSec: 300,
         onSecurity: true,
         onPortChange: true,
         channels: [],
       }),
       now
     );
+
+    if (!this.getSetting("security_policy")) {
+      this.setSetting("security_policy", JSON.stringify({ ccWindowSec: 10, ccThreshold: 60, ipWhitelist: [] }));
+    }
+
+    const builtinRuleNames: Record<string, string> = {
+      "sqli-union-or-sleep": "SQL 注入特征（UNION / SLEEP / OR 恒真）",
+      "xss-script-event": "XSS 跨站脚本（Script / 事件注入）",
+      "path-traversal-etc": "路径穿越与系统文件读取",
+      "sensitive-config-scan": "敏感配置与后台路径探测",
+      "malicious-scanner-ua": "常见漏洞扫描器 User-Agent",
+    };
+    for (const r of WEB_ATTACK_RULES) {
+      this.run(
+        `INSERT OR IGNORE INTO security_rules (rule_key, name, attack_type, severity, target, pattern, enabled, is_builtin, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?)`,
+        r.id,
+        builtinRuleNames[r.id] ?? r.id,
+        r.attackType,
+        r.severity,
+        r.target,
+        r.pattern.source,
+        now
+      );
+    }
   }
 }

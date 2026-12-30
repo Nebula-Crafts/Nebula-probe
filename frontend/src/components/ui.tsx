@@ -1,13 +1,18 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 
-export function Card({ className, children }: { className?: string; children: React.ReactNode }) {
+export function Card({
+  className,
+  children,
+  ...props
+}: React.HTMLAttributes<HTMLDivElement> & { className?: string; children: React.ReactNode }) {
   return (
     <div
+      {...props}
       className={cn(
-        "rounded-2xl border border-slate-200/80 bg-white/90 p-5 shadow-sm backdrop-blur-md transition-colors",
+        "min-w-0 rounded-2xl border border-slate-200/80 bg-white/90 p-5 shadow-sm backdrop-blur-md transition-colors",
         "dark:border-white/[0.08] dark:bg-slate-900/75 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_8px_24px_rgba(2,6,23,0.35)]",
         className
       )}
@@ -60,6 +65,58 @@ export function Input({ className, ...props }: React.InputHTMLAttributes<HTMLInp
         className
       )}
     />
+  );
+}
+
+export function Textarea({ className, ...props }: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  return (
+    <textarea
+      {...props}
+      className={cn(
+        "w-full rounded-xl border border-slate-200/90 bg-white/90 px-3 py-2 text-sm text-slate-900 shadow-xs outline-none transition",
+        "placeholder:text-slate-400 focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20",
+        "dark:border-white/10 dark:bg-slate-950/80 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-sky-400/70",
+        className
+      )}
+    />
+  );
+}
+
+export function Switch({
+  checked,
+  onChange,
+  label,
+  disabled = false,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  label?: string;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className="inline-flex shrink-0 items-center gap-2 text-left text-xs font-medium text-slate-700 disabled:opacity-50 dark:text-slate-200"
+    >
+      <span
+        className={cn(
+          "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200",
+          checked ? "bg-sky-500 shadow-[0_0_10px_rgba(14,165,233,0.4)]" : "bg-slate-300 dark:bg-slate-700"
+        )}
+      >
+        <span
+          className={cn(
+            "inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform duration-200",
+            checked ? "translate-x-[18px]" : "translate-x-[3px]"
+          )}
+        />
+      </span>
+      {label && <span className="whitespace-nowrap">{label}</span>}
+    </button>
   );
 }
 
@@ -242,10 +299,10 @@ export function MetricBar({
         ? "from-amber-400 to-orange-500"
         : "from-emerald-400 to-sky-500";
   return (
-    <div className="space-y-1">
-      <div className="flex items-center justify-between text-[11px]">
-        <span className="font-medium text-slate-500 dark:text-slate-400">{label}</span>
-        <span className="tabular-nums font-mono font-semibold text-slate-800 dark:text-slate-100">
+    <div className="min-w-0 space-y-1">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px]">
+        <span className="shrink-0 whitespace-nowrap font-medium text-slate-500 dark:text-slate-400">{label}</span>
+        <span className="tabular-nums min-w-0 truncate font-mono font-semibold text-slate-800 dark:text-slate-100">
           {percent === null ? "-" : `${safe.toFixed(1)}%`}
           {detail ? <span className="ml-1 font-normal text-slate-400">({detail})</span> : null}
         </span>
@@ -399,5 +456,42 @@ export function Modal({
         <div className="overflow-y-auto px-6 py-5">{children}</div>
       </div>
     </div>
+  );
+}
+
+export function ConfirmDialog({
+  open,
+  title,
+  message,
+  confirmLabel,
+  cancelLabel,
+  onConfirm,
+  onCancel,
+}: {
+  open: boolean;
+  title: string;
+  message: string;
+  confirmLabel: string;
+  cancelLabel: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <Modal open={open} title={title} onClose={onCancel}>
+      <div className="space-y-4">
+        <div className="flex items-start gap-3 rounded-xl border border-rose-500/25 bg-rose-500/8 p-3.5 text-sm text-slate-700 dark:text-slate-200">
+          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-500" />
+          <p className="leading-relaxed">{message}</p>
+        </div>
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="secondary" size="sm" onClick={onCancel}>
+            {cancelLabel}
+          </Button>
+          <Button type="button" variant="danger" size="sm" onClick={onConfirm}>
+            {confirmLabel}
+          </Button>
+        </div>
+      </div>
+    </Modal>
   );
 }

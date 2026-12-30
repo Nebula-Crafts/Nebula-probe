@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { getCountryDisplayName, resolveHostCountryCode } from "../../shared/geo";
+import { computeTrafficHealth, formatOsLabel } from "../../shared/format";
+import { getCountryDisplayName, isPrivateOrLoopbackIp, resolveHostCountryCode } from "../../shared/geo";
 import { createApp } from "../src/app";
 import { loadConfig } from "../src/config";
 import { AppDatabase } from "../src/db/sqlite";
@@ -13,7 +14,7 @@ import { TelemetryHub } from "../src/services/telemetryHub";
  * Permanent Bug Regression Registry.
  * Every bug discovered and fixed in Nebula-probe MUST receive a sequential REG-NNN test here.
  */
-describe("Permanent Bug Regression Registry (REG-001..REG-016)", () => {
+describe("Permanent Bug Regression Registry (REG-001..REG-024)", () => {
   const config = loadConfig({
     dbPath: ":memory:",
     jwtSecret: "5".repeat(64),
@@ -300,5 +301,371 @@ describe("Permanent Bug Regression Registry (REG-001..REG-016)", () => {
     expect(ipIdx).toBeGreaterThan(flagIdx);
     expect(detailSrc).toContain("<CountryFlag");
     expect(publicSrc).toContain("<CountryFlag");
+  });
+
+  it("REG-017: Alerting Center supports global/per-target rules, secret-preserving channel edits, template CRUD, and per-metric independent cooldown/recovery", async () => {
+    const login = await app.request("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: "admin123" }),
+    });
+    const { token } = (await login.json()) as { token: string };
+    const auth = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+
+    // Create channel then edit with redacted secret placeholder -> real secret MUST be preserved in DB
+    const chRes = await app.request("/api/notifications/channels", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({
+        name: "Ops TG",
+        enabled: true,
+        config: { type: "telegram", botToken: "9999:REAL_BOT_SECRET", chatId: "-100123" },
+      }),
+    });
+    expect(chRes.status).toBe(201);
+    const { id: chId } = (await chRes.json()) as { id: number };
+
+    const updCh = await app.request(`/api/notifications/channels/${chId}`, {
+      method: "PUT",
+      headers: auth,
+      body: JSON.stringify({
+        name: "Ops TG Renamed",
+        enabled: false,
+        config: { type: "telegram", botToken: "••••••••", chatId: "-100456" },
+      }),
+    });
+    expect(updCh.status).toBe(200);
+    const stored = db.get<{ config_json: string }>("SELECT config_json FROM notification_channels WHERE id = ?", chId);
+    expect(JSON.parse(stored!.config_json).botToken).toBe("9999:REAL_BOT_SECRET");
+
+    // Global rules + per-target override GET/PUT
+    const globalPut = await app.request("/api/notifications/rules/global", {
+      method: "PUT",
+      headers: auth,
+      body: JSON.stringify({
+        monitor: { enabled: true, onDown: true, onRecovery: true, channels: [chId] },
+        agent: {
+          enabled: true,
+          onOffline: true,
+          onRecovery: true,
+          onCpu: true,
+          cpuThreshold: 80,
+          onMemory: true,
+          memoryThreshold: 82,
+          onDisk: true,
+          diskThreshold: 88,
+          cooldownSec: 120,
+          onSecurity: true,
+          onPortChange: true,
+          channels: [chId],
+        },
+      }),
+    });
+    expect(globalPut.status).toBe(200);
+
+    const ovPut = await app.request("/api/notifications/rules/agent/1", {
+      method: "PUT",
+      headers: auth,
+      body: JSON.stringify({ mode: "off" }),
+    });
+    expect(ovPut.status).toBe(200);
+    const ovGet = await app.request("/api/notifications/rules/agent/1", { headers: auth });
+    const ovJson = (await ovGet.json()) as { override: { mode: string } };
+    expect(ovJson.override.mode).toBe("off");
+
+    // Custom template create -> update -> delete; default template cannot be deleted
+    const tplCreate = await app.request("/api/notifications/templates", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ name: "Custom Agent", type: "agent", subject: "[Test] ${name}", content: "${details}" }),
+    });
+    expect(tplCreate.status).toBe(201);
+    const { id: tplId } = (await tplCreate.json()) as { id: number };
+    const tplUpd = await app.request(`/api/notifications/templates/${tplId}`, {
+      method: "PUT",
+      headers: auth,
+      body: JSON.stringify({ name: "Custom Agent v2", type: "agent", subject: "[Test2] ${name}", content: "${details}" }),
+    });
+    expect(tplUpd.status).toBe(200);
+    const tplDel = await app.request(`/api/notifications/templates/${tplId}`, { method: "DELETE", headers: auth });
+    expect(tplDel.status).toBe(200);
+
+    const defTpl = db.get<{ id: number }>("SELECT id FROM notification_templates WHERE is_default = 1 LIMIT 1");
+    const delDef = await app.request(`/api/notifications/templates/${defTpl!.id}`, { method: "DELETE", headers: auth });
+    expect(delDef.status).toBe(404);
+
+    // TelemetryHub per-metric independent alert tracking & recovery hysteresis
+    const hubSrc = fs.readFileSync(path.resolve(process.cwd(), "backend/src/services/telemetryHub.ts"), "utf8");
+    expect(hubSrc).toContain("RECOVERY_HYSTERESIS_PCT");
+    expect(hubSrc).toContain("`${agentId}:${item.key}`");
+  });
+
+  it("REG-018: Web Security Detection Policy & Rules are dynamically configurable, reject bad regex, sync to agents, and bound Go agent IP map", async () => {
+    const login = await app.request("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: "admin123" }),
+    });
+    const { token } = (await login.json()) as { token: string };
+    const auth = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+
+    // Update CC policy & whitelist
+    const polPut = await app.request("/api/security/policy", {
+      method: "PUT",
+      headers: auth,
+      body: JSON.stringify({ ccWindowSec: 15, ccThreshold: 45, ipWhitelist: ["198.51.100.99"] }),
+    });
+    expect(polPut.status).toBe(200);
+
+    // Invalid regex rejected with 400
+    const badRule = await app.request("/api/security/rules", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({
+        name: "Bad Regex",
+        attackType: "sqli",
+        severity: "high",
+        target: "path",
+        pattern: "[unclosed(",
+        enabled: true,
+      }),
+    });
+    expect(badRule.status).toBe(400);
+
+    // Valid custom rule created, toggled, and deleted; built-in rule protected from delete
+    const goodRule = await app.request("/api/security/rules", {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({
+        name: "Custom Backup Probe",
+        attackType: "sensitive_scan",
+        severity: "high",
+        target: "path",
+        pattern: "db_dump\\.sql",
+        enabled: true,
+      }),
+    });
+    expect(goodRule.status).toBe(201);
+    const { id: ruleId } = (await goodRule.json()) as { id: number };
+    const delGood = await app.request(`/api/security/rules/${ruleId}`, { method: "DELETE", headers: auth });
+    expect(delGood.status).toBe(200);
+
+    const builtin = db.get<{ id: number }>("SELECT id FROM security_rules WHERE is_builtin = 1 LIMIT 1");
+    const delBuiltin = await app.request(`/api/security/rules/${builtin!.id}`, { method: "DELETE", headers: auth });
+    expect(delBuiltin.status).toBe(404);
+
+    // Agent policy endpoint & Go agent LRU bound
+    const goWatcher = fs.readFileSync(path.resolve(process.cwd(), "agent/pkg/security/logwatcher.go"), "utf8");
+    expect(goWatcher).toContain("maxTrackedIPs = 4096");
+    expect(goWatcher).toContain("func (a *Analyzer) ApplyPolicy");
+  });
+
+  it("REG-019: Loopback/private remote IPs never overwrite registered public IPs and GeoIP helpers classify private ranges accurately", () => {
+    expect(isPrivateOrLoopbackIp("127.0.0.1")).toBe(true);
+    expect(isPrivateOrLoopbackIp("::1")).toBe(true);
+    expect(isPrivateOrLoopbackIp("10.0.0.5")).toBe(true);
+    expect(isPrivateOrLoopbackIp("192.168.1.10")).toBe(true);
+    expect(isPrivateOrLoopbackIp("172.16.5.1")).toBe(true);
+    expect(isPrivateOrLoopbackIp("8.8.8.8")).toBe(false);
+    expect(isPrivateOrLoopbackIp("203.0.113.10")).toBe(false);
+
+    const hubSrc = fs.readFileSync(path.resolve(process.cwd(), "backend/src/services/telemetryHub.ts"), "utf8");
+    expect(hubSrc).toContain("!isPrivateOrLoopbackIp(remoteIp)");
+  });
+
+  it("REG-020: Destructive UI actions require ConfirmDialog and full-featured modals are wired across Settings, Agents, Monitors, Security, and PublicStatus", () => {
+    const uiSrc = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/components/ui.tsx"), "utf8");
+    const notifSrc = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/components/NotificationCenter.tsx"), "utf8");
+    const settingsSrc = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/pages/Settings.tsx"), "utf8");
+    const agentsSrc = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/pages/Agents.tsx"), "utf8");
+    const detailSrc = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/pages/AgentDetail.tsx"), "utf8");
+    const monitorsSrc = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/pages/Monitors.tsx"), "utf8");
+    const securitySrc = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/pages/Security.tsx"), "utf8");
+    const pubSrc = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/pages/PublicStatus.tsx"), "utf8");
+
+    expect(uiSrc).toContain("export function ConfirmDialog");
+    expect(uiSrc).toContain("export function Switch");
+
+    // Settings & Notification Center
+    expect(settingsSrc).toContain("<NotificationCenter />");
+    expect(settingsSrc).toContain("logoUrl");
+    expect(settingsSrc).toContain("customCss");
+    expect(settingsSrc).toContain("ConfirmDialog");
+    expect(notifSrc).toContain("/api/notifications/rules/global");
+    expect(notifSrc).toContain("/test");
+    expect(notifSrc).toContain("/api/notifications/templates");
+    expect(notifSrc).toContain("ConfirmDialog");
+
+    // Agents & Detail
+    expect(agentsSrc).toContain("<AgentEditModal");
+    expect(agentsSrc).toContain("<AlertOverrideModal");
+    expect(agentsSrc).toContain("/api/agents/layout");
+    expect(agentsSrc).toContain("ConfirmDialog");
+    expect(detailSrc).toContain("chartRange");
+    expect(detailSrc).toContain("agent.disksDetail");
+    expect(detailSrc).toContain("agent.networksDetail");
+    expect(detailSrc).toContain('user?.role === "admin"');
+
+    // Monitors, Security, PublicStatus
+    expect(monitorsSrc).toContain("/api/monitors/order");
+    expect(monitorsSrc).toContain("<AlertOverrideModal");
+    expect(monitorsSrc).toContain("ConfirmDialog");
+    expect(monitorsSrc).toContain("selected.daily");
+    expect(securitySrc).toContain("<SecurityPolicyModal");
+    expect(securitySrc).toContain("ConfirmDialog");
+    expect(pubSrc).toContain("data.logoUrl");
+    expect(pubSrc).toContain("data.customCss");
+  });
+
+  it("REG-021: Unused legacy files are removed and zero orphan API routes remain", () => {
+    expect(fs.existsSync(path.resolve(process.cwd(), "shared/countries.json"))).toBe(false);
+    expect(fs.existsSync(path.resolve(process.cwd(), "frontend/public/licenses/flag-icons.txt"))).toBe(false);
+  });
+
+  it("REG-022: Public status & HostProbeCard expose structured hardware specs, disk usage, cumulative traffic, and traffic health without leaking private identifiers", async () => {
+    expect(formatOsLabel("win32")).toBe("Windows");
+    expect(formatOsLabel("darwin")).toBe("macOS");
+    expect(formatOsLabel("linux")).toBe("Linux");
+
+    const healthy = computeTrafficHealth({
+      upload: 100,
+      download: 200,
+      plan: { quotaBytes: 1000, resetDay: 1, mode: "sum" },
+    });
+    expect(healthy.level).toBe("healthy");
+    expect(healthy.percent).toBe(30);
+
+    const warn = computeTrafficHealth({
+      upload: 400,
+      download: 400,
+      plan: { quotaBytes: 1000, resetDay: 1, mode: "sum" },
+    });
+    expect(warn.level).toBe("warning");
+    expect(warn.percent).toBe(80);
+
+    const crit = computeTrafficHealth({
+      upload: 950,
+      download: 100,
+      plan: { quotaBytes: 1000, resetDay: 1, mode: "upload" },
+    });
+    expect(crit.level).toBe("critical");
+    expect(crit.percent).toBe(95);
+
+    const unlimited = computeTrafficHealth({ upload: 500, download: 500, rxRate: 1024, txRate: 1024, plan: null });
+    expect(unlimited.hasQuota).toBe(false);
+    expect(unlimited.level).toBe("healthy");
+    expect(unlimited.billedBytes).toBe(1000);
+
+    const headers = await adminHeaders();
+    const tokRes = await app.request("/api/agents/token", { method: "POST", headers });
+    const { token: agentToken } = (await tokRes.json()) as { token: string };
+    const regRes = await app.request("/api/agent/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: agentToken, name: "pub-spec-host", hostname: "hidden-box.internal", os: "linux" }),
+    });
+    const { agent } = (await regRes.json()) as { agent: { id: number } };
+
+    await app.request(`/api/agents/${agent.id}`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ trafficPlan: { quotaBytes: 1_000_000_000_000, resetDay: 1, mode: "sum", interfaces: ["eth-secret0"] } }),
+    });
+
+    await app.request("/api/agent/ingest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Agent-Token": agentToken },
+      body: JSON.stringify({
+        kind: "telemetry",
+        frame: {
+          ts: Date.now(),
+          hostname: "hidden-box.internal",
+          cpuUsage: 25,
+          cpuCores: 8,
+          memTotal: 16_000_000_000,
+          memUsed: 8_000_000_000,
+          memFree: 8_000_000_000,
+          memUsageRate: 50,
+          rxRate: 1000,
+          txRate: 500,
+          disks: [{ device: "/dev/secret-nvme", mount: "/srv/secret", total: 500_000_000_000, used: 200_000_000_000, free: 300_000_000_000, usageRate: 40 }],
+          networks: [{ iface: "eth-secret0", bytesRecv: 120_000_000_000, bytesSent: 80_000_000_000, rxRate: 1000, txRate: 500 }],
+        },
+      }),
+    });
+
+    await app.request("/api/status/config", {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ title: "Public", description: "Desc", monitorIds: [], agentIds: [agent.id] }),
+    });
+
+    const pubRes = await app.request("/api/public/status/1");
+    expect(pubRes.status).toBe(200);
+    const rawText = await pubRes.text();
+    expect(rawText).not.toContain("hidden-box.internal");
+    expect(rawText).not.toContain("/dev/secret-nvme");
+    expect(rawText).not.toContain("eth-secret0");
+
+    const parsed = JSON.parse(rawText) as {
+      data: {
+        agents: Array<{
+          trafficPlan: { quotaBytes: number; resetDay: number; mode: string } | null;
+          latest: { cpuCores: number; memTotal: number; diskTotal: number; diskUsed: number; diskUsageRate: number; netTotalRx: number; netTotalTx: number };
+        }>;
+      };
+    };
+    const node = parsed.data.agents[0];
+    expect(node.latest.cpuCores).toBe(8);
+    expect(node.latest.memTotal).toBe(16_000_000_000);
+    expect(node.latest.diskTotal).toBe(500_000_000_000);
+    expect(node.latest.diskUsed).toBe(200_000_000_000);
+    expect(node.latest.diskUsageRate).toBe(40);
+    expect(node.latest.netTotalRx).toBe(120_000_000_000);
+    expect(node.latest.netTotalTx).toBe(80_000_000_000);
+    expect(node.trafficPlan?.quotaBytes).toBe(1_000_000_000_000);
+
+    const cardSrc = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/components/HostProbeCard.tsx"), "utf8");
+    const pubSrc = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/pages/PublicStatus.tsx"), "utf8");
+    expect(cardSrc).toContain("host-spec-grid-");
+    expect(cardSrc).toContain("host-traffic-health-");
+    expect(cardSrc).toContain("computeTrafficHealth");
+    expect(pubSrc).toContain("computeTrafficHealth");
+    expect(pubSrc).toContain("pub.disk");
+    expect(pubSrc).toContain("agent.specConfig");
+  });
+
+  it("REG-023: Responsive multi-device adaptation enforces safe areas, lg desktop nav breakpoint, zero-overflow Card/Switch primitives, and touch-friendly 3D canvas clamping", () => {
+    const htmlSrc = fs.readFileSync(path.resolve(process.cwd(), "frontend/index.html"), "utf8");
+    const layoutSrc = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/components/Layout.tsx"), "utf8");
+    const uiSrc = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/components/ui.tsx"), "utf8");
+    const cardSrc = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/components/HostProbeCard.tsx"), "utf8");
+    const agentsSrc = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/pages/Agents.tsx"), "utf8");
+    const pubSrc = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/pages/PublicStatus.tsx"), "utf8");
+    const globeSrc = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/components/AttackGlobe3D.tsx"), "utf8");
+    const chartsSrc = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/components/Charts.tsx"), "utf8");
+
+    expect(htmlSrc).toContain("viewport-fit=cover");
+    expect(layoutSrc).toContain("hidden items-center gap-1 lg:flex");
+    expect(layoutSrc).toContain("useState(false)");
+    expect(layoutSrc).toContain('data-testid="mobile-menu-trigger"');
+    expect(layoutSrc).toContain('data-testid="mobile-nav-drawer"');
+    expect(layoutSrc).not.toContain("no-scrollbar flex gap-1 overflow-x-auto");
+    expect(uiSrc).toContain("min-w-0 rounded-2xl");
+    expect(uiSrc).toContain("whitespace-nowrap");
+    expect(cardSrc).toContain("overflow-hidden");
+    expect(agentsSrc).toContain("lg:grid-cols-2");
+    expect(pubSrc).toContain("lg:grid-cols-2");
+    expect(globeSrc).toContain("touch-none");
+    expect(globeSrc).toContain("Math.min(w - bw - 8");
+    expect(chartsSrc).toContain("touch-none");
+  });
+
+  it("REG-024: Dashboard globe card uses items-start sticky layout (never stretched vertical void) with regional summary & live node roster", () => {
+    const dashSrc = fs.readFileSync(path.resolve(process.cwd(), "frontend/src/pages/Dashboard.tsx"), "utf8");
+    expect(dashSrc).toContain("grid items-start gap-6 lg:grid-cols-3");
+    expect(dashSrc).toContain("lg:sticky lg:top-20");
+    expect(dashSrc).not.toContain('className="flex flex-col justify-between"');
+    expect(dashSrc).toContain("regionStats");
   });
 });

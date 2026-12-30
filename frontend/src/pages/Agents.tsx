@@ -1,15 +1,21 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Copy, Plus } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { useApp } from "@/providers/appContext";
-import { Button, Card, Modal } from "@/components/ui";
+import { Button, Card, ConfirmDialog, Modal } from "@/components/ui";
 import { HostProbeCard, type HostProbeCardData } from "@/components/HostProbeCard";
+import { AgentEditModal } from "@/components/AgentEditModal";
+import { AlertOverrideModal } from "@/components/AlertOverrideModal";
 
 export default function Agents() {
   const { t, toast, liveFrames, liveRevision } = useApp();
   const [agents, setAgents] = useState<HostProbeCardData[]>([]);
+  const [groupFilter, setGroupFilter] = useState("__ALL__");
   const [addOpen, setAddOpen] = useState(false);
   const [token, setToken] = useState("");
+  const [editing, setEditing] = useState<HostProbeCardData | null>(null);
+  const [alertTarget, setAlertTarget] = useState<HostProbeCardData | null>(null);
+  const [deleting, setDeleting] = useState<HostProbeCardData | null>(null);
 
   const load = useCallback(() => {
     apiFetch<{ agents: HostProbeCardData[] }>("/api/agents")
@@ -21,6 +27,22 @@ export default function Agents() {
     load();
   }, [load, liveRevision]);
 
+  const groups = useMemo(() => {
+    const names = new Set<string>();
+    let hasUngrouped = false;
+    for (const a of agents) {
+      if (a.groupName) names.add(a.groupName);
+      else hasUngrouped = true;
+    }
+    return { names: [...names], hasUngrouped };
+  }, [agents]);
+
+  const visibleAgents = useMemo(() => {
+    if (groupFilter === "__ALL__") return agents;
+    if (groupFilter === "__UNGROUPED__") return agents.filter((a) => !a.groupName);
+    return agents.filter((a) => a.groupName === groupFilter);
+  }, [agents, groupFilter]);
+
   async function openInstall() {
     setAddOpen(true);
     try {
@@ -31,10 +53,20 @@ export default function Agents() {
     }
   }
 
-  async function removeAgent(id: number) {
-    await apiFetch(`/api/agents/${id}`, { method: "DELETE" });
-    toast(t("agent.removed"));
-    load();
+  async function moveAgent(id: number, delta: -1 | 1) {
+    const idx = agents.findIndex((a) => a.id === id);
+    const targetIdx = idx + delta;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= agents.length) return;
+    const reordered = [...agents];
+    const [moved] = reordered.splice(idx, 1);
+    reordered.splice(targetIdx, 0, moved);
+    setAgents(reordered);
+    await apiFetch("/api/agents/layout", {
+      method: "PUT",
+      body: JSON.stringify({
+        items: reordered.map((a, i) => ({ id: a.id, groupName: a.groupName ?? null, sortOrder: i })),
+      }),
+    }).catch(load);
   }
 
   const installCmd = `curl -fsSL https://raw.githubusercontent.com/Nebula-Crafts/Nebula-probe/main/install-agent.sh | sudo bash -s -- --server "${window.location.origin}" --token "${token || "<GENERATING>"}"`;
@@ -51,16 +83,38 @@ export default function Agents() {
         </Button>
       </div>
 
-      {!agents.length ? (
+      {groups.names.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant={groupFilter === "__ALL__" ? "primary" : "secondary"} onClick={() => setGroupFilter("__ALL__")}>
+            {t("agent.allGroups")} ({agents.length})
+          </Button>
+          {groups.names.map((g) => (
+            <Button key={g} size="sm" variant={groupFilter === g ? "primary" : "secondary"} onClick={() => setGroupFilter(g)}>
+              {g} ({agents.filter((a) => a.groupName === g).length})
+            </Button>
+          ))}
+          {groups.hasUngrouped && (
+            <Button size="sm" variant={groupFilter === "__UNGROUPED__" ? "primary" : "secondary"} onClick={() => setGroupFilter("__UNGROUPED__")}>
+              {t("agent.ungrouped")} ({agents.filter((a) => !a.groupName).length})
+            </Button>
+          )}
+        </div>
+      )}
+
+      {!visibleAgents.length ? (
         <Card className="py-12 text-center text-sm text-slate-400">{t("common.empty")}</Card>
       ) : (
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {agents.map((a) => (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
+          {visibleAgents.map((a, idx) => (
             <HostProbeCard
               key={a.id}
               host={a}
               frames={liveFrames[a.id] ?? (a.latest ? [a.latest] : [])}
-              onDelete={removeAgent}
+              onEdit={setEditing}
+              onAlertRule={setAlertTarget}
+              onMoveUp={groupFilter === "__ALL__" && idx > 0 ? (id) => void moveAgent(id, -1) : undefined}
+              onMoveDown={groupFilter === "__ALL__" && idx < visibleAgents.length - 1 ? (id) => void moveAgent(id, 1) : undefined}
+              onDelete={setDeleting}
             />
           ))}
         </div>
@@ -86,6 +140,32 @@ export default function Agents() {
           </div>
         </div>
       </Modal>
+
+      <AgentEditModal agent={editing} onClose={() => setEditing(null)} onSaved={load} />
+
+      <AlertOverrideModal
+        open={Boolean(alertTarget)}
+        scope="agent"
+        targetId={alertTarget?.id ?? null}
+        targetName={alertTarget?.name ?? ""}
+        onClose={() => setAlertTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleting)}
+        title={t("agent.confirmDeleteTitle")}
+        message={t("agent.confirmDeleteMsg")}
+        confirmLabel={t("common.delete")}
+        cancelLabel={t("common.cancel")}
+        onCancel={() => setDeleting(null)}
+        onConfirm={async () => {
+          if (!deleting) return;
+          await apiFetch(`/api/agents/${deleting.id}`, { method: "DELETE" });
+          toast(t("agent.removed"));
+          setDeleting(null);
+          load();
+        }}
+      />
     </div>
   );
 }

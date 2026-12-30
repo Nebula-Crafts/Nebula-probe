@@ -11,10 +11,12 @@ import {
 import { classifyPortRisk, isPublicBindAddress } from "../../../shared/security";
 import type { AppDatabase } from "../db/sqlite";
 import { requireAgentAuth } from "../middleware/auth";
+import { enrichAgentGeoInBackground } from "../services/geo";
 import type { NotifierService } from "../services/notifier";
 import type { TelemetryHub } from "../services/telemetryHub";
 import { verifyAgentRegistrationToken } from "../security/tokens";
 import type { AppEnv } from "../types";
+import { loadAgentSecurityBundle, loadSecurityPolicy } from "./security";
 
 const registerSchema = z.object({
   token: z.string().min(16),
@@ -144,9 +146,14 @@ function recordSecurityEvents(
   agent: { id: number; name: string; createdBy: number },
   events: readonly SecurityEventInput[]
 ): void {
+  const policy = loadSecurityPolicy(db);
+  const whitelist = new Set(policy.ipWhitelist);
+  const filtered = events.filter((ev) => !whitelist.has(ev.sourceIp));
+  if (filtered.length === 0) return;
+
   const now = new Date().toISOString();
   db.transaction(() => {
-    for (const ev of events) {
+    for (const ev of filtered) {
       db.run(
         `INSERT INTO security_events
          (agent_id, source_ip, attack_type, severity, target_host, path, method, status_code, user_agent, rule_name, hit_count, sample, occurred_at)
@@ -168,10 +175,10 @@ function recordSecurityEvents(
     }
   });
 
-  const latest = events[events.length - 1];
-  hub.broadcastToUser(agent.createdBy, { kind: "security", agentId: agent.id, count: events.length, latestType: latest.attackType });
+  const latest = filtered[filtered.length - 1];
+  hub.broadcastToUser(agent.createdBy, { kind: "security", agentId: agent.id, count: filtered.length, latestType: latest.attackType });
 
-  const high = events.find((e) => e.severity === "high" || e.severity === "critical");
+  const high = filtered.find((e) => e.severity === "high" || e.severity === "critical");
   if (high) {
     const rules = notifier.resolveAgentRules(agent.createdBy, agent.id);
     if (rules?.onSecurity && rules.channels.length > 0) {
@@ -221,7 +228,14 @@ agentIngestRoutes.post("/register", async (c) => {
       now,
       existing.id
     );
-    return c.json({ success: true, agent: { id: existing.id, name: existing.name } });
+    if (!geoJson && forwardedIp) {
+      enrichAgentGeoInBackground(db, existing.id, forwardedIp);
+    }
+    return c.json({
+      success: true,
+      agent: { id: existing.id, name: existing.name },
+      securityPolicy: loadAgentSecurityBundle(db),
+    });
   }
 
   const check = verifyAgentRegistrationToken(parsed.data.token, c.get("config").agentSecret);
@@ -249,7 +263,22 @@ agentIngestRoutes.post("/register", async (c) => {
     now
   );
 
-  return c.json({ success: true, agent: { id: Number(res.lastInsertRowid), name: parsed.data.name } }, 201);
+  const newId = Number(res.lastInsertRowid);
+  if (!geoJson && forwardedIp) {
+    enrichAgentGeoInBackground(db, newId, forwardedIp);
+  }
+  return c.json(
+    {
+      success: true,
+      agent: { id: newId, name: parsed.data.name },
+      securityPolicy: loadAgentSecurityBundle(db),
+    },
+    201
+  );
+});
+
+agentIngestRoutes.get("/policy", requireAgentAuth, (c) => {
+  return c.json({ success: true, securityPolicy: loadAgentSecurityBundle(c.get("db")) });
 });
 
 agentIngestRoutes.post("/ingest", requireAgentAuth, async (c) => {

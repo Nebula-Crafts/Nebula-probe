@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Flame, Radar, ShieldAlert, Trash2, Users } from "lucide-react";
+import { Flame, Radar, ShieldAlert, Sliders, Trash2, Users } from "lucide-react";
 import { ATTACK_SEVERITIES, ATTACK_TYPES, type AttackSeverity, type AttackType } from "@shared/contracts";
 import { ATTACK_COLORS } from "@shared/security";
 import { apiFetch } from "@/lib/api";
 import { useApp } from "@/providers/appContext";
-import { Badge, Button, Card, Input, Select, type SelectOption } from "@/components/ui";
+import { Badge, Button, Card, ConfirmDialog, Input, Select, type SelectOption } from "@/components/ui";
 import { AttackGlobe3D, type HostNodePoint } from "@/components/AttackGlobe3D";
+import { SecurityPolicyModal } from "@/components/SecurityPolicyModal";
 import type { I18nKey } from "@/lib/i18n";
 
 interface SecuritySummary {
@@ -47,18 +48,26 @@ export default function Security() {
   const [summary, setSummary] = useState<SecuritySummary | null>(null);
   const [events, setEvents] = useState<SecurityEventRow[]>([]);
   const [hosts, setHosts] = useState<HostNodePoint[]>([]);
+  const [hours, setHours] = useState("24");
+  const [agentFilter, setAgentFilter] = useState("");
   const [typeFilter, setTypeFilter] = useState("");
   const [sevFilter, setSevFilter] = useState("");
   const [ipFilter, setIpFilter] = useState("");
   const [sideView, setSideView] = useState<SideView>("all");
+  const [policyOpen, setPolicyOpen] = useState(false);
+  const [clearOpen, setClearOpen] = useState(false);
 
   const load = useCallback(() => {
-    const qs = new URLSearchParams();
+    const sumQs = new URLSearchParams({ hours });
+    if (agentFilter) sumQs.set("agentId", agentFilter);
+
+    const qs = new URLSearchParams({ hours });
+    if (agentFilter) qs.set("agentId", agentFilter);
     if (typeFilter) qs.set("type", typeFilter);
     if (sevFilter) qs.set("severity", sevFilter);
     if (ipFilter.trim()) qs.set("ip", ipFilter.trim());
 
-    apiFetch<SecuritySummary>("/api/security/summary?hours=24").then(setSummary).catch(() => {});
+    apiFetch<SecuritySummary>(`/api/security/summary?${sumQs.toString()}`).then(setSummary).catch(() => {});
     apiFetch<{ events: SecurityEventRow[] }>(`/api/security/events?${qs.toString()}`)
       .then((res) => setEvents(res.events))
       .catch(() => {});
@@ -75,7 +84,7 @@ export default function Security() {
         )
       )
       .catch(() => {});
-  }, [typeFilter, sevFilter, ipFilter]);
+  }, [hours, agentFilter, typeFilter, sevFilter, ipFilter]);
 
   useEffect(() => {
     load();
@@ -112,6 +121,34 @@ export default function Security() {
     [t, sevLabel]
   );
 
+  const windowOptions = useMemo<SelectOption[]>(
+    () => [
+      { value: "1", label: t("sec.window1h") },
+      { value: "24", label: t("sec.window24h") },
+      { value: "168", label: t("sec.window7d") },
+      { value: "720", label: t("sec.window30d") },
+    ],
+    [t]
+  );
+
+  const hostOptions = useMemo<SelectOption[]>(
+    () => [
+      { value: "", label: t("sec.allHosts") },
+      ...hosts.map((h) => ({ value: String(h.id), label: h.name, dotColor: h.online ? "#34d399" : "#f43f5e" })),
+    ],
+    [t, hosts]
+  );
+
+  async function clearEvents() {
+    const qs = new URLSearchParams();
+    if (agentFilter) qs.set("agentId", agentFilter);
+    if (typeFilter) qs.set("type", typeFilter);
+    await apiFetch(`/api/security/events?${qs.toString()}`, { method: "DELETE" });
+    toast(t("sec.cleared"));
+    setClearOpen(false);
+    load();
+  }
+
   const maxHits = Math.max(1, ...(summary?.byType.map((b) => b.hits) ?? [1]));
 
   return (
@@ -143,6 +180,16 @@ export default function Security() {
             <span>{t("sec.highRiskPorts")}</span>
             <strong className="font-mono text-sm">{summary?.portExposure.highRisk ?? 0}</strong>
           </div>
+          <Select size="sm" value={hours} onChange={setHours} options={windowOptions} className="w-28" />
+          <Select size="sm" value={agentFilter} onChange={setAgentFilter} options={hostOptions} className="w-36" />
+          <Button size="sm" variant="secondary" onClick={() => setPolicyOpen(true)}>
+            <Sliders className="h-3.5 w-3.5" /> {t("sec.policyBtn")}
+          </Button>
+          {events.length > 0 && (
+            <Button size="sm" variant="ghost" onClick={() => setClearOpen(true)} className="text-rose-500 hover:bg-rose-500/10">
+              <Trash2 className="h-3.5 w-3.5" /> {t("sec.clearEvents")}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -352,6 +399,17 @@ export default function Security() {
           </div>
         </aside>
       </div>
+
+      <SecurityPolicyModal open={policyOpen} onClose={() => setPolicyOpen(false)} onUpdated={load} />
+      <ConfirmDialog
+        open={clearOpen}
+        title={t("sec.confirmClearTitle")}
+        message={t("sec.confirmClearMsg")}
+        confirmLabel={t("sec.clearEvents")}
+        cancelLabel={t("common.cancel")}
+        onCancel={() => setClearOpen(false)}
+        onConfirm={clearEvents}
+      />
     </div>
   );
 }

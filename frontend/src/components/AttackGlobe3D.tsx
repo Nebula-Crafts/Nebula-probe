@@ -344,8 +344,9 @@ export function AttackGlobe3D({
           if (originPt.z > 0.2) {
             ctx.font = "600 10px ui-monospace, SFMono-Regular, monospace";
             const lw = ctx.measureText(arc.sourceIp).width + 10;
-            const lx = originPt.x + 8;
-            const ly = originPt.y - 11;
+            const rawLx = originPt.x + 8 + lw > w - 8 ? originPt.x - 8 - lw : originPt.x + 8;
+            const lx = Math.max(8, Math.min(w - lw - 8, rawLx));
+            const ly = Math.max(8, Math.min(h - 24, originPt.y - 11));
             if (!overlaps(lx, ly, lx + lw, ly + 17)) {
               placedBoxes.push({ x1: lx - 2, y1: ly - 2, x2: lx + lw + 2, y2: ly + 19 });
               ctx.fillStyle = "rgba(3, 7, 18, 0.82)";
@@ -400,15 +401,19 @@ export function AttackGlobe3D({
           const label = `${t("sec.targetPrefix")} · ${host.name}`;
           ctx.font = "600 11px ui-monospace, SFMono-Regular, monospace";
           const tw = ctx.measureText(label).width;
+          const bw = tw + 14;
+          const preferredX = pt.x + 10 + bw > w - 10 ? pt.x - 10 - bw : pt.x + 10;
+          const bx = Math.max(8, Math.min(w - bw - 8, preferredX));
+          const by = Math.max(8, Math.min(h - 30, pt.y - 12));
           ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
           ctx.strokeStyle = "rgba(16, 185, 129, 0.65)";
           ctx.lineWidth = 1;
           ctx.beginPath();
-          ctx.roundRect(pt.x + 10, pt.y - 12, tw + 14, 22, 6);
+          ctx.roundRect(bx, by, bw, 22, 6);
           ctx.fill();
           ctx.stroke();
           ctx.fillStyle = "#6ee7b7";
-          ctx.fillText(label, pt.x + 17, pt.y + 3);
+          ctx.fillText(label, bx + 7, by + 15);
         }
       }
 
@@ -463,7 +468,7 @@ export function AttackGlobe3D({
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
-        className="block h-full w-full cursor-grab active:cursor-grabbing"
+        className="block h-full w-full touch-none cursor-grab active:cursor-grabbing"
       />
 
       {/* Tactical Corner HUD Brackets */}
